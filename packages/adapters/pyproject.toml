@@ -1,0 +1,19 @@
+[tool.poetry]
+name = "agentlab-adapters"
+version = "0.1.0"
+description = "Agent framework adapters for AgentLab (LangGraph, etc.)"
+packages = [{include = "agentlab_adapters"}]
+
+[tool.poetry.dependencies]
+python = "^3.11"
+agentlab-core = { path = "../core", develop = true }
+langgraph = "^0.2"
+langchain-core = "^0.2"
+
+[tool.poetry.group.dev.dependencies]
+pytest = "^8.0"
+pytest-asyncio = "^0.23"
+
+[build-system]
+requires = ["poetry-core>=1.9.0"]
+build-backend = "poetry.core.masonry.api"

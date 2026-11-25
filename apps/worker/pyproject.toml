@@ -1,0 +1,19 @@
+[tool.poetry]
+name = "agentlab-worker"
+version = "0.1.0"
+description = "Celery worker for AgentLab experiment execution"
+packages = [{include = "agentlab_worker"}]
+
+[tool.poetry.dependencies]
+python = "^3.11"
+agentlab-core = { path = "../../packages/core", develop = true }
+agentlab-adapters = { path = "../../packages/adapters", develop = true }
+celery = { version = "^5.3", extras = ["redis"] }
+
+[tool.poetry.group.dev.dependencies]
+pytest = "^8.0"
+pytest-asyncio = "^0.23"
+
+[build-system]
+requires = ["poetry-core>=1.9.0"]
+build-backend = "poetry.core.masonry.api"

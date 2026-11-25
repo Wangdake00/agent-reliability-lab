@@ -1,0 +1,57 @@
+# Dependencies
+node_modules/
+__pycache__/
+*.pyc
+*.pyo
+*.egg-info/
+.pth
+
+# Build output
+.next/
+out/
+dist/
+build/
+.turbo/
+
+# Environment
+.env
+.env.*
+!.env.example
+
+# IDE
+.vscode/
+.idea/
+*.swp
+*.swo
+.DS_Store
+
+# Databases & Data
+*.db
+*.sqlite
+data/
+runs/
+recordings/
+
+# Logs
+*.log
+logs/
+
+# Python
+.venv/
+venv/
+.env/
+.mypy_cache/
+.pytest_cache/
+.ruff_cache/
+
+# Docker
+docker-compose.override.yml
+
+# OS
+Thumbs.db
+desktop.ini
+
+# Tool
+.claude/
+.trae/
+memory/

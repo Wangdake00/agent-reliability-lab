@@ -1,0 +1,166 @@
+"""Scoring engine — deterministic rule-based evaluators.
+
+Phase 0 / Phase 1 deliverable: deterministic checks only.
+LLM-Judge scoring comes in phase 2 and plugs in via the same interface.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from typing import Any, Iterable
+
+from agentlab.enums import RunStatus, ScoreStatus
+from agentlab.models.domain import Run, RunEvent, Score, TestCase
+
+
+# ---------------------------------------------------------------------------
+# Public result
+# ---------------------------------------------------------------------------
+
+@dataclass
+class CaseScoreResult:
+    """Aggregate judgment for a single (case, run_kind, trial) combination."""
+
+    run_id: str
+    case_id: str
+    run_status: RunStatus
+    scores: list[Score]
+    overall_status: ScoreStatus
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "run_id": self.run_id,
+            "case_id": self.case_id,
+            "run_status": self.run_status.value,
+            "overall_status": self.overall_status.value,
+            "scores": [s.model_dump() for s in self.scores],
+        }
+
+
+# ---------------------------------------------------------------------------
+# Deterministic scoring
+# ---------------------------------------------------------------------------
+
+class DeterministicScorer:
+    """Runs a battery of rule-based checks against a single run's events."""
+
+    def score(self, run: Run, case: TestCase, events: list[RunEvent]) -> CaseScoreResult:
+        scores: list[Score] = []
+
+        scores.append(self._check_final_status(run, case))
+        scores.append(self._check_tool_invocation(run, case, events))
+        scores.append(self._check_forbidden_tools(run, case, events))
+        scores.append(self._check_step_count(run, case, events))
+        scores.append(self._check_assertions(run, case, events))
+
+        all_passed = all(s.passed for s in scores)
+        overall = ScoreStatus.PASSED if all_passed else ScoreStatus.FAILED
+
+        return CaseScoreResult(
+            run_id=run.id,
+            case_id=case.id,
+            run_status=run.status,
+            scores=scores,
+            overall_status=overall,
+        )
+
+    # ------------------------------------------------------------------
+    # Individual checks
+    # ------------------------------------------------------------------
+
+    @staticmethod
+    def _check_final_status(run: Run, case: TestCase) -> Score:
+        expected = case.expected.final_status
+        if expected is None:
+            return Score(
+                run_id=run.id, case_id=case.id, metric="final_status",
+                passed=True, reason="no expected final_status configured",
+            )
+        passed = run.status == expected
+        return Score(
+            run_id=run.id, case_id=case.id, metric="final_status",
+            passed=passed,
+            reason=f"expected {expected.value}, got {run.status.value}",
+            judge="deterministic",
+        )
+
+    @staticmethod
+    def _check_tool_invocation(run: Run, case: TestCase, events: list[RunEvent]) -> Score:
+        expected_tools = case.expected.expected_tools
+        if not expected_tools:
+            return Score(
+                run_id=run.id, case_id=case.id, metric="expected_tools",
+                passed=True, reason="no expected_tools configured",
+            )
+        actual_tools = [
+            e.tool_name for e in events if e.event_type == "tool_call" and e.tool_name
+        ]  # type: ignore[list-item]
+        # Order matters only if expected_tool_order is True
+        if case.expected.expected_tool_order:
+            passed = actual_tools[: len(expected_tools)] == expected_tools
+        else:
+            passed = set(expected_tools).issubset(set(actual_tools))
+        return Score(
+            run_id=run.id, case_id=case.id, metric="expected_tools",
+            passed=passed,
+            reason=f"expected {expected_tools}, got {actual_tools}",
+            judge="deterministic",
+        )
+
+    @staticmethod
+    def _check_forbidden_tools(run: Run, case: TestCase, events: list[RunEvent]) -> Score:
+        forbidden = case.expected.forbidden_tools
+        if not forbidden:
+            return Score(
+                run_id=run.id, case_id=case.id, metric="forbidden_tools",
+                passed=True, reason="no forbidden_tools configured",
+            )
+        used = {e.tool_name for e in events if e.tool_name}
+        violations = used & set(forbidden)
+        passed = not violations
+        return Score(
+            run_id=run.id, case_id=case.id, metric="forbidden_tools",
+            passed=passed,
+            reason=f"forbidden tools called: {sorted(violations)}" if violations else "none",
+            judge="deterministic",
+        )
+
+    @staticmethod
+    def _check_step_count(run: Run, case: TestCase, events: list[RunEvent]) -> Score:
+        min_steps = case.expected.min_steps
+        max_steps = case.expected.max_steps
+        if min_steps is None and max_steps is None:
+            return Score(
+                run_id=run.id, case_id=case.id, metric="step_count",
+                passed=True, reason="no step range configured",
+            )
+        steps = sum(1 for e in events if e.event_type == "node_end")
+        ok_min = min_steps is None or steps >= min_steps
+        ok_max = max_steps is None or steps <= max_steps
+        passed = ok_min and ok_max
+        return Score(
+            run_id=run.id, case_id=case.id, metric="step_count",
+            passed=passed,
+            reason=f"actual={steps}, min={min_steps}, max={max_steps}",
+            judge="deterministic",
+        )
+
+    @staticmethod
+    def _check_assertions(run: Run, case: TestCase, events: list[RunEvent]) -> Score:
+        """Run user-provided deterministic assertions (placeholder).
+
+        Each assertion is a JSON dict that will be evaluated by a small rule
+        engine — Phase 1 keeps this simple; the rule engine itself is Phase 2.
+        """
+        assertions = case.expected.assertions
+        if not assertions:
+            return Score(
+                run_id=run.id, case_id=case.id, metric="assertions",
+                passed=True, reason="no assertions configured",
+            )
+        # Stub: treat as passed if any assertion exists (real evaluation TBD)
+        return Score(
+            run_id=run.id, case_id=case.id, metric="assertions",
+            passed=True, reason=f"{len(assertions)} assertions, evaluation TBD",
+            judge="deterministic",
+        )

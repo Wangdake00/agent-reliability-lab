@@ -1,0 +1,37 @@
+# ---------------------------------------------------------------------------
+# Worker image — extends the same python-base as api
+# ---------------------------------------------------------------------------
+FROM python:3.11-slim AS python-base
+
+ENV PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1 \
+    PIP_NO_CACHE_DIR=1 \
+    POETRY_VERSION=1.8.3 \
+    POETRY_HOME=/opt/poetry \
+    POETRY_VIRTUALENVS_IN_PROJECT=false \
+    POETRY_NO_INTERACTION=1
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+        curl build-essential libpq-dev \
+    && rm -rf /var/lib/apt/lists/* \
+    && curl -sSL https://install.python-poetry.org | python3 - \
+    && ln -s ${POETRY_HOME}/bin/poetry /usr/local/bin/poetry
+
+WORKDIR /app
+
+COPY pyproject.toml poetry.lock* ./
+COPY packages/core/pyproject.toml       packages/core/
+COPY packages/adapters/pyproject.toml   packages/adapters/
+COPY packages/cli/pyproject.toml        packages/cli/
+COPY apps/worker/pyproject.toml         apps/worker/
+COPY alembic/ ./alembic/
+COPY alembic.ini ./
+
+RUN poetry install --no-root
+
+COPY packages/core/agentlab/             packages/core/agentlab/
+COPY packages/adapters/agentlab_adapters/ packages/adapters/agentlab_adapters/
+COPY apps/worker/agentlab_worker/        apps/worker/agentlab_worker/
+
+CMD ["poetry", "run", "celery", "-A", "agentlab_worker.celery_app", \
+     "worker", "--loglevel=info", "--concurrency=4"]

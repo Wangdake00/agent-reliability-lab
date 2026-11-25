@@ -1,0 +1,136 @@
+# ---------------------------------------------------------------------------
+# AgentLab — local development compose file
+# ---------------------------------------------------------------------------
+#
+# Services:
+#   postgres   — experiment state, runs, events, scores (primary store)
+#   redis      — Celery broker, caching, short-lived keys
+#   api        — FastAPI backend (port 8000)
+#   worker     — Celery worker pool
+#   web        — Next.js console (port 3000)
+#
+# Usage:
+#   docker compose up -d              # start everything
+#   docker compose up --build api     # rebuild and restart api only
+#   docker compose logs -f worker     # tail worker logs
+#   docker compose down -v            # teardown + wipe postgres volume
+# ---------------------------------------------------------------------------
+
+name: agentlab
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: agentlab-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-agentlab}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-agentlab}
+      POSTGRES_DB: ${POSTGRES_DB:-agentlab}
+    ports:
+      - "5432:5432"
+    volumes:
+      - agentlab-postgres:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U agentlab -d agentlab"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  redis:
+    image: redis:7-alpine
+    container_name: agentlab-redis
+    restart: unless-stopped
+    ports:
+      - "6379:6379"
+    command: ["redis-server", "--save", "3600", "1", "--save", "600", "10"]
+    volumes:
+      - agentlab-redis:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  api:
+    build:
+      context: .
+      dockerfile: docker/Dockerfile.api
+    container_name: agentlab-api
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    environment:
+      APP_ENV: ${APP_ENV:-development}
+      POSTGRES_HOST: postgres
+      POSTGRES_PORT: 5432
+      POSTGRES_USER: ${POSTGRES_USER:-agentlab}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-agentlab}
+      POSTGRES_DB: ${POSTGRES_DB:-agentlab}
+      REDIS_URL: redis://redis:6379/0
+      CELERY_BROKER_URL: redis://redis:6379/1
+      CELERY_RESULT_BACKEND: redis://redis:6379/2
+      LANGFUSE_PUBLIC_KEY: ${LANGFUSE_PUBLIC_KEY:-}
+      LANGFUSE_SECRET_KEY: ${LANGFUSE_SECRET_KEY:-}
+    ports:
+      - "8000:8000"
+    volumes:
+      - ./packages/core:/app/packages/core
+      - ./packages/adapters:/app/packages/adapters
+      - ./apps/api:/app/apps/api
+
+  worker:
+    build:
+      context: .
+      dockerfile: docker/Dockerfile.worker
+    container_name: agentlab-worker
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    environment:
+      APP_ENV: ${APP_ENV:-development}
+      POSTGRES_HOST: postgres
+      POSTGRES_PORT: 5432
+      POSTGRES_USER: ${POSTGRES_USER:-agentlab}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-agentlab}
+      POSTGRES_DB: ${POSTGRES_DB:-agentlab}
+      REDIS_URL: redis://redis:6379/0
+      CELERY_BROKER_URL: redis://redis:6379/1
+      CELERY_RESULT_BACKEND: redis://redis:6379/2
+    command: >
+      sh -c "
+        cd /app &&
+        poetry run alembic upgrade head &&
+        poetry run celery -A agentlab_worker.celery_app worker --loglevel=info --concurrency=4
+      "
+    volumes:
+      - ./packages/core:/app/packages/core
+      - ./packages/adapters:/app/packages/adapters
+      - ./apps/worker:/app/apps/worker
+
+  web:
+    build:
+      context: .
+      dockerfile: docker/Dockerfile.web
+    container_name: agentlab-web
+    restart: unless-stopped
+    depends_on:
+      - api
+    environment:
+      NEXT_PUBLIC_API_URL: ${NEXT_PUBLIC_API_URL:-http://localhost:8000/api/v1}
+    ports:
+      - "3000:3000"
+    volumes:
+      - ./apps/web:/app/apps/web
+      - /app/apps/web/node_modules
+      - /app/apps/web/.next
+
+volumes:
+  agentlab-postgres:
+  agentlab-redis:

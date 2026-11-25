@@ -1,0 +1,49 @@
+# ---------------------------------------------------------------------------
+# Base image — shared Python toolchain for api + worker
+# ---------------------------------------------------------------------------
+FROM python:3.11-slim AS python-base
+
+ENV PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1 \
+    PIP_NO_CACHE_DIR=1 \
+    POETRY_VERSION=1.8.3 \
+    POETRY_HOME=/opt/poetry \
+    POETRY_VIRTUALENVS_IN_PROJECT=false \
+    POETRY_NO_INTERACTION=1 \
+    PYSETUP_PATH=/app
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+        curl build-essential libpq-dev \
+    && rm -rf /var/lib/apt/lists/* \
+    && curl -sSL https://install.python-poetry.org | python3 - \
+    && ln -s ${POETRY_HOME}/bin/poetry /usr/local/bin/poetry
+
+WORKDIR /app
+
+# Copy only manifests first — maximise Docker layer cache hits
+COPY pyproject.toml poetry.lock* ./
+COPY packages/core/pyproject.toml       packages/core/
+COPY packages/adapters/pyproject.toml   packages/adapters/
+COPY packages/cli/pyproject.toml        packages/cli/
+
+# ---------------------------------------------------------------------------
+# API image
+# ---------------------------------------------------------------------------
+FROM python-base AS api
+
+COPY apps/api/pyproject.toml apps/api/
+COPY alembic/ ./alembic/
+COPY alembic.ini ./
+
+RUN poetry install --no-root
+
+COPY packages/core/agentlab/    packages/core/agentlab/
+COPY packages/adapters/agentlab_adapters/ packages/adapters/agentlab_adapters/
+COPY apps/api/app/              apps/api/app/
+COPY alembic.ini ./
+
+EXPOSE 8000
+
+CMD ["sh", "-c", \
+    "poetry run alembic upgrade head && \
+     poetry run uvicorn app.main:app --host 0.0.0.0 --port 8000 --reload"]
