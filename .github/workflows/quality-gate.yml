@@ -1,0 +1,119 @@
+name: Quality Gate
+
+on:
+  pull_request:
+    branches: [main, develop]
+  workflow_dispatch:
+    inputs:
+      suite:
+        description: "Test suite tag to run"
+        required: false
+        default: "recipes-reliability"
+      baseline:
+        description: "Baseline agent version tag"
+        required: false
+        default: "baseline"
+      candidate:
+        description: "Candidate agent version tag"
+        required: false
+        default: "candidate"
+
+# ---------------------------------------------------------------------------
+# Reference: build plan "版本对比与 CI 门禁" CLI example:
+#   agentlab run --suite recipes-reliability --baseline agent-v1 \
+#                --candidate agent-v2 --fail-on regression
+#
+# This workflow is the CI gate. It blocks the PR when the quality gate
+# (config/quality_gate.yaml) reports a regression.
+# ---------------------------------------------------------------------------
+
+jobs:
+  reliability-gate:
+    name: Reliability Regression Gate
+    runs-on: ubuntu-latest
+    # Only run when the agent-under-test code changed, or on manual dispatch.
+    if: |
+      github.event_name == 'workflow_dispatch' ||
+      contains(github.event.pull_request.labels.*.name, 'reliability-gate')
+
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: agentlab
+          POSTGRES_PASSWORD: agentlab
+          POSTGRES_DB: agentlab_test
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd="pg_isready -U agentlab -d agentlab_test"
+          --health-interval=5s --health-timeout=5s --health-retries=10
+      redis:
+        image: redis:7-alpine
+        ports: ["6379:6379"]
+        options: >-
+          --health-cmd="redis-cli ping"
+          --health-interval=5s --health-timeout=5s --health-retries=10
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install Poetry
+        uses: snok/install-poetry@v1
+        with:
+          version: 1.8.3
+          virtualenvs-in-project: true
+
+      - name: Install dependencies
+        run: poetry install
+
+      - name: Run migrations
+        env:
+          POSTGRES_HOST: localhost
+          POSTGRES_USER: agentlab
+          POSTGRES_PASSWORD: agentlab
+          POSTGRES_DB: agentlab_test
+        run: poetry run alembic upgrade head
+
+      - name: Start API + Worker in background
+        env:
+          POSTGRES_HOST: localhost
+          POSTGRES_USER: agentlab
+          POSTGRES_PASSWORD: agentlab
+          POSTGRES_DB: agentlab_test
+          REDIS_URL: redis://localhost:6379/0
+          CELERY_BROKER_URL: redis://localhost:6379/1
+          CELERY_RESULT_BACKEND: redis://localhost:6379/2
+        run: |
+          poetry run uvicorn apps.api.app.main:app --port 8000 &
+          poetry run celery -A apps.worker.agentlab_worker.celery_app worker --concurrency=2 &
+          sleep 5
+
+      # Phase 2: the `agentlab` CLI ships here. Until then this step is a
+      # documented placeholder — the gate logic lives in
+      # packages/core/agentlab/engine/regression.py and is unit-tested.
+      - name: Run reliability experiment + gate
+        env:
+          SUITE: ${{ github.event.inputs.suite || 'recipes-reliability' }}
+          BASELINE: ${{ github.event.inputs.baseline || 'baseline' }}
+          CANDIDATE: ${{ github.event.inputs.candidate || 'candidate' }}
+        run: |
+          echo "Phase 2: 'poetry run agentlab run --suite $SUITE --baseline $BASELINE --candidate $CANDIDATE --fail-on regression'"
+          echo "Gate thresholds are defined in config/quality_gate.yaml"
+          echo "Regression engine: packages/core/agentlab/engine/regression.py"
+          # exit 1 when the CLI reports gate_passed=false
+          # poetry run agentlab run ... --fail-on regression
+
+      - name: Upload report artifact
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: reliability-report
+          path: |
+            data/reports/
+            runs/
+          if-no-files-found: ignore

@@ -2,7 +2,7 @@
 
 from fastapi import APIRouter
 
-from agentlab.api.v1 import agents, experiments, reports, suites
+from . import agents, experiments, reports, suites
 
 router = APIRouter()
 router.include_router(agents.router, prefix="/agents", tags=["agents"])

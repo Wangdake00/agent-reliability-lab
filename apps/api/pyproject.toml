@@ -11,6 +11,8 @@ fastapi = { version = "^0.110", extras = ["all"] }
 uvicorn = { version = "^0.27", extras = ["standard"] }
 alembic = "^1.13"
 python-multipart = "^0.0.9"
+# Sync driver for Alembic migrations (env.py uses postgresql+psycopg2)
+psycopg2-binary = "^2.9"
 
 [tool.poetry.group.dev.dependencies]
 httpx = "^0.26"

@@ -1,5 +1,20 @@
 """Fault injection engine.
 
+References (see docs/references.md for full mapping):
+    * AgentCheck ``agentcheck/fault_injection.py`` — fault model JSON
+      (``layer + target + type + times``), ``node + tool + call_index``
+      three-level selection, and the ``run_id + fault_id + call_index``
+      idempotency key that prevents double-injection on retry.
+    * Toxiproxy ``proxies.go`` — latency/toxic parameter design, notably
+      the ``jitter`` knob for non-deterministic delay.
+
+Self-built (no open-source equivalent, per reference list):
+    * LangGraph node-level fault hook — AgentCheck binds MCP; AgentLab
+      injects via LangGraph ``node_hook``.  See ``engine/langgraph_hooks.py``.
+    * Fault-hit audit log — AgentCheck only records results; AgentLab emits
+      a ``RunEvent`` per (attempted) injection with before/after request
+      digests and the actual injection count.
+
 Responsibilities:
     * Match incoming model / tool calls against the active :class:`FaultPlan`.
     * Inject the configured fault the **first N times** a call matches,
@@ -15,11 +30,12 @@ caller tracking ``times_hit`` per (fault_id, call_index).
 from __future__ import annotations
 
 import asyncio
+import random
 from dataclasses import dataclass, field
-from typing import Any, Literal
+from typing import Any
 
 from agentlab.enums import EventType, FaultLayer, FaultType
-from agentlab.models.domain import FaultPlan, FaultSpec, FaultTarget, RunEvent
+from agentlab.models.domain import FaultPlan, FaultSpec, RunEvent
 
 
 # ---------------------------------------------------------------------------
@@ -28,15 +44,33 @@ from agentlab.models.domain import FaultPlan, FaultSpec, FaultTarget, RunEvent
 
 @dataclass
 class InjectedFault:
-    """Describes an actively injected fault that the caller must surface."""
+    """Describes an actively injected fault that the caller must surface.
+
+    Fields mirror the parameter conventions from the reference list:
+        * ``delay_ms`` / ``jitter_ms``  — Toxiproxy-style latency.
+        * ``http_status`` / ``http_body`` — AgentCheck TOOL_HTTP_ERROR.
+        * ``error`` — raised to the caller (rate limit / connection / bad fields).
+        * ``empty_result`` — AgentCheck TOOL_EMPTY_RESULT.
+        * ``invalid_output`` — AgentCheck MODEL_INVALID_OUTPUT.
+    """
 
     fault: FaultSpec
     delay_ms: int | None = None
+    jitter_ms: int | None = None          # ± jitter, Toxiproxy style
     error: BaseException | None = None
     empty_result: bool = False
     invalid_output: dict[str, Any] | None = None
     http_status: int | None = None
     http_body: str | None = None
+
+    def effective_delay_ms(self) -> int:
+        """Return delay ± jitter (non-negative)."""
+        if self.delay_ms is None:
+            return 0
+        base = self.delay_ms
+        if self.jitter_ms and self.jitter_ms > 0:
+            base += random.randint(-self.jitter_ms, self.jitter_ms)
+        return max(0, base)
 
 
 # ---------------------------------------------------------------------------
@@ -151,19 +185,32 @@ class FaultInjectionEngine:
         ctx: CallContext,
         state: FaultRunState,
         run_id: str,
+        *,
+        request_digest: str | None = None,
     ) -> tuple[InjectedFault | None, RunEvent | None]:
-        """Convenience wrapper: decide + optionally sleep + build audit event."""
+        """Convenience wrapper: decide + sleep + build the FAULT_HIT audit event.
+
+        The audit event (self-built, per reference list item 5) captures:
+            * fault id, target node, call index
+            * before/after request digests (caller-supplied)
+            * actual injection count vs ``FaultSpec.times``
+            * whether the fault fired as expected
+        """
         fault = self.decide(ctx, state)
         if fault is None:
             return None, None
 
         # Honor artificial delays asynchronously so the run actually hangs.
-        if fault.delay_ms is not None and fault.delay_ms > 0:
-            await asyncio.sleep(fault.delay_ms / 1000.0)
+        effective = fault.effective_delay_ms()
+        if effective > 0:
+            await asyncio.sleep(effective / 1000.0)
+
+        injected_count = state.times_injected.get(fault.fault.id, 0)
+        expected_trigger = injected_count <= fault.fault.times
 
         event = RunEvent(
             run_id=run_id,
-            event_type=EventType.FAULT_INJECTED,
+            event_type=EventType.FAULT_HIT,
             node_name=ctx.node,
             tool_name=ctx.tool,
             call_index=ctx.call_index,
@@ -172,10 +219,36 @@ class FaultInjectionEngine:
                 "layer": fault.fault.layer.value,
                 "type": fault.fault.type.value,
                 "delay_ms": fault.delay_ms,
+                "effective_delay_ms": effective,
                 "error": str(fault.error) if fault.error else None,
+                "request_digest_before": request_digest,
+                "actual_injection_count": injected_count,
+                "expected_times": fault.fault.times,
+                "expected_trigger": expected_trigger,
             },
         )
         return fault, event
+
+    @staticmethod
+    def miss_event(
+        ctx: CallContext,
+        run_id: str,
+        *,
+        reason: str,
+    ) -> RunEvent:
+        """Build a FAULT_MISSED audit event for a call that did not match.
+
+        Useful for verifying that a fault plan only fires where intended —
+        every call site records either FAULT_HIT or FAULT_MISSED.
+        """
+        return RunEvent(
+            run_id=run_id,
+            event_type=EventType.FAULT_MISSED,
+            node_name=ctx.node,
+            tool_name=ctx.tool,
+            call_index=ctx.call_index,
+            payload={"reason": reason, "layer": ctx.layer.value},
+        )
 
     # ------------------------------------------------------------------
     # Private helpers
@@ -189,7 +262,11 @@ class FaultInjectionEngine:
         # --- Model layer ---
         if spec.layer == FaultLayer.MODEL:
             if ft == FaultType.MODEL_TIMEOUT:
-                return InjectedFault(fault=spec, delay_ms=spec.delay_ms or 30_000)
+                return InjectedFault(
+                    fault=spec,
+                    delay_ms=spec.delay_ms or 30_000,
+                    jitter_ms=spec.jitter_ms,
+                )
             if ft == FaultType.MODEL_RATE_LIMIT:
                 return InjectedFault(
                     fault=spec,
@@ -209,9 +286,17 @@ class FaultInjectionEngine:
         # --- Tool layer ---
         if spec.layer == FaultLayer.TOOL:
             if ft == FaultType.TOOL_TIMEOUT:
-                return InjectedFault(fault=spec, delay_ms=spec.delay_ms or 30_000)
+                return InjectedFault(
+                    fault=spec,
+                    delay_ms=spec.delay_ms or 30_000,
+                    jitter_ms=spec.jitter_ms,
+                )
             if ft == FaultType.TOOL_DELAY:
-                return InjectedFault(fault=spec, delay_ms=spec.delay_ms or 5_000)
+                return InjectedFault(
+                    fault=spec,
+                    delay_ms=spec.delay_ms or 5_000,
+                    jitter_ms=spec.jitter_ms,
+                )
             if ft == FaultType.TOOL_HTTP_ERROR:
                 return InjectedFault(
                     fault=spec,

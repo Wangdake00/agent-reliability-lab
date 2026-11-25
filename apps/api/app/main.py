@@ -8,10 +8,11 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
 from agentlab.config import get_settings
-from agentlab.db import close_engine
 from agentlab.utils import setup_logging
 
-from agentlab.api.v1.routes import router as api_v1_router
+from .db import close_engine
+from .api.v1.routes import router as api_v1_router
+from .core.errors import register_exception_handlers
 
 
 @asynccontextmanager
@@ -41,6 +42,9 @@ def create_app() -> FastAPI:
         allow_methods=["*"],
         allow_headers=["*"],
     )
+
+    # Unified error → business-code envelope mapping
+    register_exception_handlers(app)
 
     # Root / health-check
     @app.get("/", tags=["root"])

@@ -65,7 +65,15 @@ class FaultLayer(str, Enum):
 
 
 class FaultType(str, Enum):
-    """First-class fault types supported by AgentLab."""
+    """First-class fault types supported by AgentLab.
+
+    Reference: AgentCheck ``agentcheck/fault_injection.py`` (12 fault types)
+    + Toxiproxy ``proxies.go`` (latency with jitter, bandwidth, timeout, down).
+
+    Model layer (4): timeout, rate_limit, connection_error, invalid_output.
+    Tool  layer (5): timeout, http_error, empty_result, bad_fields, delay.
+    Retrieval (4, phase 2): empty, wrong, duplicate, stale.
+    """
 
     # Model layer
     MODEL_TIMEOUT = "timeout"
@@ -85,6 +93,19 @@ class FaultType(str, Enum):
     RETRIEVAL_WRONG = "wrong"
     RETRIEVAL_DUPLICATE = "duplicate"
     RETRIEVAL_STALE = "stale"
+
+
+class TrajectoryMatchMode(str, Enum):
+    """Tool-trajectory matching modes for deterministic scoring.
+
+    Reference: langchain-ai/agentevals ``TrajectoryMatchEvaluator`` —
+    supports exact / subset / superset match semantics.
+    """
+
+    EXACT = "exact"          # tool sequence must match exactly
+    SUBSET = "subset"        # expected tools must appear (any order)
+    SUPERSET = "superset"    # actual tools must contain all expected ones + order
+    CONTAINS = "contains"    # expected subsequence appears in actual
 
 
 # ---------------------------------------------------------------------------

@@ -1,11 +1,26 @@
 """Response recording & replay.
 
+References (see docs/references.md):
+    * AgentCheck ``agentcheck/cache.py`` — cache key design
+      ``agent_version + case_id + node + tool/model + normalized_args_hash
+      + call_index`` and the post-fault branch logic ``cache → fault → live``.
+      Reused directly here (key format is identical).
+    * langchain-ai/langgraph ``checkpoint/memory.py`` + ``postgres.py`` —
+      LangGraph stores checkpoints keyed by ``thread_id + checkpoint_id``.
+
+Self-built (no open-source equivalent):
+    * LangGraph Replay re-runs nodes after the checkpoint, so model/tool
+      calls return **fresh** results.  AgentLab binds each recorded response
+      to a checkpoint (see ``recording/checkpoint_binding.py``) so that
+      pre-fault responses are deterministic even across replays.
+
 Responsibilities:
     * Cache every model/tool response during a CLEAN run, keyed by
       ``(agent_version, case, node, target, normalized_args_hash, call_index)``.
     * Serve cached responses on subsequent runs (FAULTED / MITIGATED) up to
       the fault point, then hand control back to real execution or the
-      fault injection engine.
+      fault injection engine (the ``cache → fault → live`` policy lives in
+      ``recording/replay_policy.py``).
 
 This is the "controlled replay" mechanism that makes experiments
 deterministic — it sits between the adapter's call hooks and the real
@@ -18,8 +33,6 @@ import hashlib
 import json
 from dataclasses import dataclass, field
 from typing import Any, Literal
-
-from agentlab.config import Settings, get_settings
 
 
 @dataclass

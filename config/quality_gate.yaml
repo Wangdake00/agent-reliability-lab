@@ -1,0 +1,40 @@
+# ---------------------------------------------------------------------------
+# AgentLab Quality Gate thresholds (self-built — no open-source equivalent).
+#
+# These rules decide whether a candidate version is allowed to ship, by
+# comparing its experiment metrics against the registered baseline.
+#
+# Reference: build plan "版本对比与 CI 门禁" + reference list self-built
+# item 4 ("CI 门禁阈值规则: thresholds: { regression_rate, recovery_rate_drop }").
+#
+# All *_drop / *_rise thresholds are ABSOLUTE differences in the metric's
+# own unit (rate is 0..1, duration is ms, cost is USD).  *_pct thresholds
+# are relative increases in percent.  Set a field to null to disable that
+# check.
+# ---------------------------------------------------------------------------
+
+gate:
+  # If true, any new failure case (baseline passed, candidate failed) fails the gate.
+  allow_new_failure: false
+
+  # Maximum allowed absolute drop in pass rate (candidate - baseline).
+  # 0.0 = candidate must not be worse at all.
+  pass_rate_drop_max: 0.0
+
+  # Maximum allowed absolute drop in fault recovery rate.
+  recovery_rate_drop_max: 0.05
+
+  # Maximum allowed absolute rise in fault propagation rate.
+  propagation_rate_rise_max: 0.05
+
+  # Maximum allowed absolute rise in flaky rate.
+  flaky_rate_rise_max: 0.02
+
+  # Maximum allowed relative increase (%) in p95 end-to-end duration.
+  p95_duration_increase_pct_max: 20.0
+
+  # Maximum allowed relative increase (%) in average per-run cost.
+  cost_increase_pct_max: 20.0
+
+  # Minimum replay consistency required (pre-fault trajectory match rate).
+  replay_consistency_min: 0.95

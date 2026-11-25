@@ -1,7 +1,16 @@
 """Scoring engine — deterministic rule-based evaluators.
 
+References:
+    * langchain-ai/agentevals ``langchain/evals/trajectory/deterministic.py``
+      — ``TrajectoryMatchEvaluator`` with ``exact`` / ``subset`` / ``superset``
+      match modes.  AgentLab's tool-trajectory check implements the same four
+      modes (plus ``contains`` as a subsequence variant).
+    * AgentCheck ``agentcheck/pass_fail.py`` — deterministic checks for
+      "did the agent retry / fall back / fail recoverably".
+    * confident-ai/deepeval — metric definitions (see ``scoring/metrics.py``).
+
 Phase 0 / Phase 1 deliverable: deterministic checks only.
-LLM-Judge scoring comes in phase 2 and plugs in via the same interface.
+LLM-Judge scoring comes in phase 2 and plugs in via :mod:`scoring.llm_judge`.
 """
 
 from __future__ import annotations
@@ -9,8 +18,41 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any, Iterable
 
-from agentlab.enums import RunStatus, ScoreStatus
+from agentlab.enums import RunStatus, ScoreStatus, TrajectoryMatchMode
 from agentlab.models.domain import Run, RunEvent, Score, TestCase
+
+
+# ---------------------------------------------------------------------------
+# Trajectory matching (agentevals TrajectoryMatchEvaluator semantics)
+# ---------------------------------------------------------------------------
+
+def match_trajectory(
+    expected: list[str],
+    actual: list[str],
+    mode: TrajectoryMatchMode | str = TrajectoryMatchMode.SUBSET,
+) -> bool:
+    """Compare expected vs actual tool-call sequences under ``mode``.
+
+    Modes (mirrors agentevals):
+        * EXACT     — ``actual == expected`` element-wise.
+        * SUBSET    — every expected tool appears somewhere in actual (any order).
+        * SUPERSET  — ``actual`` starts with ``expected`` (expected is a prefix).
+        * CONTAINS  — ``expected`` is a subsequence of ``actual`` (order preserved,
+                      gaps allowed).
+    """
+    m = TrajectoryMatchMode(mode) if isinstance(mode, str) else mode
+
+    if m == TrajectoryMatchMode.EXACT:
+        return actual == expected
+    if m == TrajectoryMatchMode.SUBSET:
+        return set(expected).issubset(set(actual))
+    if m == TrajectoryMatchMode.SUPERSET:
+        return actual[: len(expected)] == expected
+    if m == TrajectoryMatchMode.CONTAINS:
+        # expected is a subsequence of actual
+        it = iter(actual)
+        return all(any(t == e for t in it) for e in expected)
+    return False
 
 
 # ---------------------------------------------------------------------------
@@ -95,15 +137,19 @@ class DeterministicScorer:
         actual_tools = [
             e.tool_name for e in events if e.event_type == "tool_call" and e.tool_name
         ]  # type: ignore[list-item]
-        # Order matters only if expected_tool_order is True
-        if case.expected.expected_tool_order:
-            passed = actual_tools[: len(expected_tools)] == expected_tools
-        else:
-            passed = set(expected_tools).issubset(set(actual_tools))
+
+        # Resolve match mode: explicit trajectory_match_mode wins; fall back to
+        # the legacy expected_tool_order flag (True → exact, False → subset).
+        mode = case.expected.trajectory_match_mode
+        if not mode or mode == TrajectoryMatchMode.SUBSET.value:
+            if case.expected.expected_tool_order:
+                mode = TrajectoryMatchMode.EXACT.value
+
+        passed = match_trajectory(expected_tools, actual_tools, mode)
         return Score(
             run_id=run.id, case_id=case.id, metric="expected_tools",
             passed=passed,
-            reason=f"expected {expected_tools}, got {actual_tools}",
+            reason=f"mode={mode} | expected {expected_tools}, got {actual_tools}",
             judge="deterministic",
         )
 

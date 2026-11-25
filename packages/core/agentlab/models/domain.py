@@ -93,11 +93,18 @@ class AgentVersion(TimestampedModel):
 # ---------------------------------------------------------------------------
 
 class TestCaseExpected(AgentLabModel):
-    """Expected outcomes for a test case."""
+    """Expected outcomes for a test case.
+
+    Reference: langwatch/scenario ``scenario.py`` — test DSL of
+    ``input + expected_output + expected_trajectory``;
+    langchain-ai/agentevals — trajectory match modes (exact/subset/superset).
+    """
 
     final_status: RunStatus | None = None
     expected_tools: list[str] = Field(default_factory=list)
     expected_tool_order: bool = False
+    # Reference: agentevals TrajectoryMatchEvaluator — exact / subset / superset / contains
+    trajectory_match_mode: str = "subset"
     forbidden_tools: list[str] = Field(default_factory=list)
     forbidden_conclusions: list[str] = Field(default_factory=list)
     min_steps: int | None = None
@@ -144,7 +151,12 @@ class FaultTarget(AgentLabModel):
 
 
 class FaultSpec(AgentLabModel):
-    """One individual fault within a plan."""
+    """One individual fault within a plan (the ``action`` in Chaos-Toolkit terms).
+
+    Reference: AgentCheck ``agentcheck/fault_injection.py`` — JSON shape
+    ``layer + target + type + times``; parameter conventions follow
+    AgentCheck (``delay_ms``, ``status_code``) and Toxiproxy (``jitter_ms``).
+    """
 
     id: str = Field(default_factory=_uuid4)
     layer: FaultLayer
@@ -152,6 +164,7 @@ class FaultSpec(AgentLabModel):
     target: FaultTarget
     # Parameters
     delay_ms: int | None = None           # for timeouts / artificial delays
+    jitter_ms: int | None = None          # ± jitter around delay (Toxiproxy style)
     status_code: int | None = None        # for TOOL_HTTP_ERROR
     error_message: str | None = None      # injected exception text
     invalid_output_schema: dict[str, Any] | None = None  # for MODEL_INVALID_OUTPUT
@@ -160,13 +173,23 @@ class FaultSpec(AgentLabModel):
 
 
 class FaultPlan(TimestampedModel):
-    """A full fault plan — ordered list of faults."""
+    """A full fault plan — ordered list of faults.
+
+    Reference: chaostoolkit/chaostoolkit ``experiment.py`` — structure of
+    ``steady-state hypothesis + action + probe``.  AgentLab maps:
+        * ``faults``  ← the ``action`` (inject faults)
+        * ``hypothesis`` ← expected post-fault steady state
+        * ``probes``   ← verifications run after injection to validate recovery
+    """
 
     id: str = Field(default_factory=_uuid4)
     name: str
     description: str | None = None
     version: int = 1
     faults: list[FaultSpec] = Field(default_factory=list)
+    # Chaos-Toolkit-inspired steady-state & probes
+    hypothesis: dict[str, Any] | None = None   # expected state after fault
+    probes: list[dict[str, Any]] = Field(default_factory=list)  # post-injection checks
     metadata: dict[str, Any] = Field(default_factory=dict)
 
 

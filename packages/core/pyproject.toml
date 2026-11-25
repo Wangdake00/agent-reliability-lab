@@ -16,6 +16,10 @@ tenacity = "^8.2"
 structlog = "^23.2"
 opentelemetry-api = "^1.21"
 opentelemetry-sdk = "^1.21"
+# Observability — Langfuse SDK (reference: langfuse/langfuse). Best-effort, degrade-safe.
+langfuse = ">=2.0,<3.0"
+# Quality-gate YAML config (config/quality_gate.yaml)
+pyyaml = "^6.0"
 
 [tool.poetry.group.dev.dependencies]
 pytest = "^8.0"
