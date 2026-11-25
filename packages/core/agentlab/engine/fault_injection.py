@@ -110,6 +110,10 @@ def _target_matches(spec: FaultSpec, ctx: CallContext) -> bool:
     if target.thread_id is not None and ctx.thread_id != target.thread_id:
         return False
 
+    # call_index: None = match every call; an int = only the Nth matching call
+    if target.call_index is not None and ctx.call_index != target.call_index:
+        return False
+
     return True
 
 

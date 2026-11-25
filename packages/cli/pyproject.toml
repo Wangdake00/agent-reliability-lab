@@ -1,18 +1,23 @@
-[tool.poetry]
+[project]
 name = "agentlab-cli"
 version = "0.1.0"
 description = "CLI tool for AgentLab experiment management"
-packages = [{include = "agentlab_cli"}]
+requires-python = ">=3.11"
+dependencies = [
+    "agentlab-core",
+    "typer>=0.9,<0.10",
+    "rich>=13.7,<14.0",
+]
 
-[tool.poetry.dependencies]
-python = "^3.11"
-agentlab-core = { path = "../core", develop = true }
-typer = "^0.9"
-rich = "^13.7"
+[project.scripts]
+agentlab = "agentlab_cli.main:app"
+
+[tool.uv.sources]
+agentlab-core = { workspace = true }
+
+[tool.poetry]
+packages = [{include = "agentlab_cli"}]
 
 [build-system]
 requires = ["poetry-core>=1.9.0"]
 build-backend = "poetry.core.masonry.api"
-
-[tool.poetry.scripts]
-agentlab = "agentlab_cli.main:app"
