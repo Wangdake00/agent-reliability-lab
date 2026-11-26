@@ -126,6 +126,7 @@ class EventType(str, Enum):
     FAULT_MISSED = "fault_missed"
     EXCEPTION = "exception"
     CHECKPOINT = "checkpoint"
+    RUN_COMPLETE = "run_complete"
 
 
 # ---------------------------------------------------------------------------

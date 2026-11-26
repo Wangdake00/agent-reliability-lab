@@ -1,7 +1,22 @@
-"""Celery tasks — experiment lifecycle entry-points."""
+"""Celery tasks — experiment lifecycle (Phase 1 real execution).
+
+Flow:
+    run_experiment (sync, wraps asyncio.run)
+        └─ asyncio.run(_execute_experiment_async)
+              └─ loads Experiment + Suite + Cases + FaultPlan via Repositories
+              └─ expands → Run rows (dedup_key 幂等)
+              └─ CLEAN first → warms RecordingStore
+              └─ FAULTED/MITIGATED next → ReplayPolicy cache→fault→live
+              └─ updates Run statuses + Experiment COMPLETED/FAILED
+
+Task entry-points are **sync** — Celery's default executor doesn't run async
+functions directly.  Every heavy async path is wrapped in ``asyncio.run(...)``.
+"""
 
 from __future__ import annotations
 
+import asyncio
+import traceback
 from typing import Any
 
 from celery import shared_task
@@ -10,56 +25,465 @@ import structlog
 log = structlog.get_logger(__name__)
 
 
-@shared_task(name="agentlab.run_experiment", bind=True)
-async def run_experiment(self, experiment_id: str) -> dict[str, Any]:
-    """Expand the experiment into runs and execute each one.
+# ---------------------------------------------------------------------------
+# Lazy executor (graph loaded once per worker process)
+# ---------------------------------------------------------------------------
 
-    Phase 0 skeleton — just logs the task and returns.  Real execution
-    calls the orchestrator, then dispatches per-run tasks to the executor.
+_EXECUTOR_READY = False
+_DEMO_GRAPH = None
+
+
+def _ensure_executor() -> None:
+    global _EXECUTOR_READY, _DEMO_GRAPH
+    if _EXECUTOR_READY:
+        return
+    from examples.phase0.demo_agent import build_graph
+    from langgraph.checkpoint.memory import MemorySaver
+
+    _DEMO_GRAPH = build_graph(MemorySaver())
+    _EXECUTOR_READY = True
+    log.info("executor.ready", graph="demo_agent")
+
+
+# ---------------------------------------------------------------------------
+# Helpers
+# ---------------------------------------------------------------------------
+
+
+def _orm_to_model(model_cls: Any, orm: Any) -> Any:
+    """Build a domain model from an ORM row.
+
+    Only keys declared on the domain model are passed — domain models use
+    ``extra="forbid"``, so ORM-only columns (e.g. ``created_at`` on RunEvent)
+    must be filtered out.
     """
-    log.info("run_experiment.started", experiment_id=experiment_id, task_id=self.request.id)
+    allowed = set(model_cls.model_fields)
+    raw = {k: v for k, v in orm.__dict__.items() if not k.startswith("_")}
+    return model_cls(**{k: v for k, v in raw.items() if k in allowed})
 
-    # Real implementation:
-    #   1. Load Experiment, TestSuite, FaultPlan from DB.
-    #   2. Expand via ExperimentOrchestrator.expand(...).
-    #   3. Persist Run records.
-    #   4. Dispatch run_run.delay(run_id=...) for each.
-    #   5. Wait / fan-out / collect results.
-    #   6. Mark experiment completed and trigger scoring.
+
+def _extract_fault_points(fault_spec: dict[str, Any] | None) -> list[tuple[str | None, str, str, int]]:
+    """Convert FaultSpec JSON → list of (node, target_kind, target_name, call_index).
+
+    FaultSpec shape (domain.py):
+        {"version": 1,
+         "faults": [{"layer": "tool", "type": "tool_timeout",
+                     "target": {"node": "research", "tool": "search_pois",
+                                "call_index": 1},
+                     ...}]}
+    """
+    if not fault_spec:
+        return []
+    out: list[tuple[str | None, str, str, int]] = []
+    for f in fault_spec.get("faults", []):
+        layer = f.get("layer", "tool")
+        target = f.get("target", {})
+        node = target.get("node")
+        if layer == "tool":
+            target_kind = "tool"
+            target_name = target.get("tool", "")
+        elif layer == "model":
+            target_kind = "model"
+            target_name = target.get("model", "")
+        elif layer == "retrieval":
+            target_kind = "retrieval"
+            target_name = target.get("index", "")
+        else:
+            continue
+        call_index = target.get("call_index", 0) or 0
+        out.append((node, target_kind, target_name, call_index))
+    return out
+
+
+# ---------------------------------------------------------------------------
+# Event capture + scoring
+# ---------------------------------------------------------------------------
+
+
+async def _emit_trace_events(repositories: Any, run_id: str, final_state: dict[str, Any]) -> None:
+    """Persist node_end / tool_call events from the graph's trace.
+
+    The deterministic scorer reads tool names and node counts back out of
+    ``run_events``, so the trace has to be materialized as events — otherwise
+    trajectory checks always see an empty event list.
+    """
+    trace = (final_state or {}).get("trace", []) or []
+
+    # Node sequence (collapse consecutive repeats) → step-count check
+    nodes: list[str] = []
+    for entry in trace:
+        node = entry.get("node")
+        if node and (not nodes or nodes[-1] != node):
+            nodes.append(node)
+    for node in nodes:
+        await repositories.run_events.log(run_id, "node_end", node_name=node)
+
+    # Tool calls → trajectory match check
+    for entry in trace:
+        tool = entry.get("tool")
+        if not tool:
+            continue
+        await repositories.run_events.log(
+            run_id,
+            "tool_call",
+            node_name=entry.get("node"),
+            tool_name=tool,
+            call_index=entry.get("call_index"),
+            payload={"args": entry.get("args", {})},
+        )
+
+
+async def _score_and_persist(
+    *, repositories: Any, run_orm: Any, case_orm: Any
+) -> dict[str, Any]:
+    """Run the deterministic scorer over one finished run and store every score."""
+    from agentlab.models.domain import Run as DomainRun
+    from agentlab.models.domain import RunEvent as DomainRunEvent
+    from agentlab.models.domain import TestCase as DomainTestCase
+    from agentlab.scoring.deterministic import DeterministicScorer
+
+    run_domain = _orm_to_model(DomainRun, run_orm)
+    case_domain = _orm_to_model(DomainTestCase, case_orm)
+    event_orms = await repositories.run_events.list(run_id=run_orm.id, limit=1000)
+    events = [_orm_to_model(DomainRunEvent, e) for e in event_orms]
+
+    result = DeterministicScorer().score(run_domain, case_domain, events)
+
+    for s in result.scores:
+        await repositories.scores.create(
+            run_id=s.run_id,
+            case_id=s.case_id,
+            metric=s.metric,
+            score=s.score,
+            passed=s.passed,
+            reason=s.reason,
+            judge=s.judge,
+            details=s.details,
+        )
 
     return {
-        "experiment_id": experiment_id,
-        "status": "queued",
-        "task_id": self.request.id,
+        "overall_status": result.overall_status.value,
+        "scores": [
+            {"metric": s.metric, "passed": s.passed, "reason": s.reason}
+            for s in result.scores
+        ],
     }
 
 
-@shared_task(name="agentlab.run_run", bind=True)
-async def run_run(self, run_id: str) -> dict[str, Any]:
-    """Execute a single Run (one case × kind × trial).
+# ---------------------------------------------------------------------------
+# Per-run async core
+# ---------------------------------------------------------------------------
 
-    Real implementation:
-        1. Load Run + TestCase + AgentVersion + FaultPlan.
-        2. Build adapter (LangGraphAdapter).
-        3. Wrap calls with FaultInjectionEngine.
-        4. Record responses during CLEAN run.
-        5. Execute FAULTED / MITIGATED with fork/replay.
-        6. Persist RunEvent + final Run status.
-        7. Return summary.
-    """
+
+async def _execute_one_run(
+    *,
+    repositories: Any,
+    run_orm: Any,
+    case_orm: Any,
+    agent_version_orm: Any,
+    fault_plan_orm: Any | None,
+    recording_store: Any,
+    experiment_id: str,
+) -> dict[str, Any]:
+    from agentlab_adapters.langgraph import LangGraphAdapter
+    from agentlab.enums import RunKind, RunStatus
+    from agentlab.models.domain import FaultPlan as DomainFaultPlan
+    from agentlab.models.domain import TestCase as DomainTestCase
+    from agentlab.recording.replay_policy import ReplayPolicy
+
+    _ensure_executor()
+
+    domain_case = _orm_to_model(DomainTestCase, case_orm)
+    run_kind = RunKind(run_orm.run_kind)
+
+    await repositories.runs.set_status(run_orm.id, RunStatus.RUNNING)
+
+    # ORM stores `version` + `faults` separately; domain.FaultPlan needs both as Pydantic
+    domain_plan: DomainFaultPlan | None = None
+    if fault_plan_orm is not None:
+        domain_plan = DomainFaultPlan(
+            name=fault_plan_orm.name or "runtime-fault-plan",
+            version=fault_plan_orm.version,
+            faults=fault_plan_orm.faults,
+        )
+        plan_dict = {"version": fault_plan_orm.version, "faults": fault_plan_orm.faults}
+    else:
+        plan_dict = None
+    fault_points = _extract_fault_points(plan_dict)
+
+    adapter = LangGraphAdapter(_DEMO_GRAPH)
+
+    context: dict[str, Any] = {
+        "experiment_id": experiment_id,
+        "case_id": case_orm.id,
+        "agent_id": agent_version_orm.agent_id,
+        "agent_version_id": agent_version_orm.id,
+        "run_kind": run_kind.value,
+    }
+
+    if run_kind == RunKind.CLEAN:
+        # CLEAN: live execution + record every tool call
+        context["recording"] = recording_store
+    elif run_kind in (RunKind.FAULTED, RunKind.MITIGATED):
+        # FAULTED / MITIGATED:  LangGraphFaultHook needs domain.FaultPlan
+        if domain_plan:
+            context["fault_plan"] = domain_plan
+        if fault_points:
+            context["policy"] = ReplayPolicy(
+                store=recording_store,
+                experiment_id=experiment_id,
+                fault_points=fault_points,
+            )
+
+    result = await adapter.run(domain_case, context=context)
+
+    trajectory = result.get("trajectory", [])
+    final_state = result.get("final_state", {}) or {}
+    trajectory_summary = {
+        "num_checkpoints": len(trajectory),
+        "final_state_trace": list(final_state.get("trace", [])),
+    }
+
+    # 1. Materialize the trace as events (feeds the scoring checks)
+    await _emit_trace_events(repositories, run_orm.id, final_state)
+
+    # 2. Close the run
+    await repositories.runs.update_on_complete(
+        run_orm.id,
+        thread_id=result.get("thread_id"),
+        checkpoint_id=result.get("checkpoint_id"),
+        trajectory_summary=trajectory_summary,
+        input_tokens=0,
+        output_tokens=0,
+        total_cost_usd=0.0,
+    )
+
+    await repositories.run_events.log(
+        run_orm.id,
+        "checkpoint",
+        payload={"run_kind": run_kind.value, "num_checkpoints": len(trajectory)},
+    )
+
+    # 3. Score the finished run
+    score_summary = await _score_and_persist(
+        repositories=repositories, run_orm=run_orm, case_orm=case_orm
+    )
+
+    return {
+        "run_id": run_orm.id,
+        "run_kind": run_kind.value,
+        "status": "completed",
+        "checkpoints": len(trajectory),
+        "score": score_summary,
+    }
+
+
+# ---------------------------------------------------------------------------
+# Async experiment orchestration
+# ---------------------------------------------------------------------------
+
+
+async def _execute_experiment_async(experiment_id: str) -> dict[str, Any]:
+    from apps.api.app.db.session import get_session_factory
+    from agentlab.db.repositories import Repositories
+    from agentlab.enums import ExperimentStatus, RunKind, RunStatus
+    from agentlab.recording.response_store import RecordingStore
+
+    factory = get_session_factory()
+
+    async with factory() as sess:
+        repos = Repositories(sess)
+
+        # --- 1. Load experiment deps ---
+        exp = await repos.experiments.get(experiment_id)
+        if exp is None:
+            raise ValueError(f"Experiment {experiment_id} not found")
+
+        version = await repos.versions.get(exp.agent_version_id)
+        if version is None:
+            raise ValueError(f"AgentVersion {exp.agent_version_id} not found")
+
+        suite = await repos.suites.get(exp.suite_id)
+        if suite is None:
+            raise ValueError(f"TestSuite {exp.suite_id} not found")
+
+        cases = await repos.cases.list_for_suite(suite.id)
+        if not cases:
+            raise ValueError(f"TestSuite {suite.id} has zero cases")
+
+        fault_plan = None
+        if exp.fault_plan_id:
+            fault_plan = await repos.fault_plans.get(exp.fault_plan_id)
+
+        # --- 2. Expand → Run rows (dedup_key makes this idempotent) ---
+        run_kinds: list[RunKind] = [RunKind.CLEAN, RunKind.FAULTED]
+        if exp.enable_mitigation:
+            run_kinds.append(RunKind.MITIGATED)
+        if fault_plan is None:
+            run_kinds = [RunKind.CLEAN]
+
+        persisted_runs: list[Any] = []
+        for case in cases:
+            for run_kind in run_kinds:
+                for trial in range(exp.repeat_count):
+                    dedup = f"{exp.id}_{case.id}_{run_kind.value}_{trial}"
+                    r = await repos.runs.create_run(
+                        experiment_id=exp.id,
+                        case_id=case.id,
+                        run_kind=run_kind,
+                        trial_no=trial,
+                        agent_id=exp.agent_id,
+                        agent_version_id=exp.agent_version_id,
+                        dedup_key=dedup,
+                    )
+                    persisted_runs.append(r)
+
+        # --- 3. Mark RUNNING + flush so rows are visible ---
+        await repos.experiments.set_status(exp.id, ExperimentStatus.RUNNING)
+        recording_store = RecordingStore()
+        await sess.commit()
+
+        # --- 4. Execute (CLEAN first → warms recording for FAULTED/MITIGATED) ---
+        def _kind_order(r: Any) -> int:
+            return {"clean": 0, "faulted": 1, "mitigated": 2}[RunKind(r.run_kind).value]
+
+        persisted_runs.sort(key=_kind_order)
+
+        results: list[dict[str, Any]] = []
+        error_count = 0
+
+        for run_orm in persisted_runs:
+            case = next(c for c in cases if c.id == run_orm.case_id)
+            try:
+                res = await _execute_one_run(
+                    repositories=repos,
+                    run_orm=run_orm,
+                    case_orm=case,
+                    agent_version_orm=version,
+                    fault_plan_orm=fault_plan,
+                    recording_store=recording_store,
+                    experiment_id=exp.id,
+                )
+                results.append(res)
+                await sess.commit()
+            except Exception as e:
+                log.error("run.execution_failed", run_id=run_orm.id, err=str(e))
+                await repos.runs.set_status(
+                    run_orm.id, RunStatus.FAILED, error_message=str(e)
+                )
+                await sess.commit()
+                error_count += 1
+
+        # --- 5. Finalize experiment ---
+        if error_count == len(persisted_runs):
+            final_status = ExperimentStatus.FAILED
+        else:
+            final_status = ExperimentStatus.COMPLETED
+        await repos.experiments.set_status(exp.id, final_status)
+        await sess.commit()
+
+        status_breakdown = await repos.runs.aggregate_status(exp.id)
+
+        return {
+            "experiment_id": exp.id,
+            "status": final_status.value,
+            "total_runs": len(persisted_runs),
+            "errors": error_count,
+            "status_breakdown": status_breakdown,
+            "results": results,
+        }
+
+
+# ---------------------------------------------------------------------------
+# Celery task entry-points (sync wrappers)
+# ---------------------------------------------------------------------------
+
+
+@shared_task(name="agentlab.run_experiment", bind=True, task_track_started=True)
+def run_experiment(self, experiment_id: str) -> dict[str, Any]:
+    """Expand + execute every run for an experiment, persist results."""
+    log.info("run_experiment.started", experiment_id=experiment_id, task_id=self.request.id)
+    try:
+        outcome = asyncio.run(_execute_experiment_async(experiment_id))
+        log.info("run_experiment.done", experiment_id=experiment_id, **outcome)
+        return outcome
+    except Exception as e:
+        log.error(
+            "run_experiment.failed", experiment_id=experiment_id,
+            err=str(e), traceback=traceback.format_exc(),
+        )
+        raise self.retry(exc=e, countdown=10, max_retries=3)
+
+
+@shared_task(name="agentlab.run_run", bind=True)
+def run_run(self, run_id: str) -> dict[str, Any]:
+    """Execute a single run standalone (kept for future fan-out patterns)."""
+    from apps.api.app.db.session import get_session_factory
+    from agentlab.db.repositories import Repositories
+    from agentlab.enums import RunKind
+    from agentlab.recording.response_store import RecordingStore
+
+    async def _go() -> dict[str, Any]:
+        factory = get_session_factory()
+        async with factory() as sess:
+            repos = Repositories(sess)
+            run = await repos.runs.get(run_id)
+            if run is None:
+                return {"run_id": run_id, "status": "missing"}
+            case = await repos.cases.get(run.case_id)
+            version = await repos.versions.get(run.agent_version_id)
+            fault_plan = None
+            if RunKind(run.run_kind) in (RunKind.FAULTED, RunKind.MITIGATED):
+                exp = await repos.experiments.get(run.experiment_id)
+                if exp and exp.fault_plan_id:
+                    fault_plan = await repos.fault_plans.get(exp.fault_plan_id)
+            store = RecordingStore()
+            return await _execute_one_run(
+                repositories=repos, run_orm=run, case_orm=case,
+                agent_version_orm=version, fault_plan_orm=fault_plan,
+                recording_store=store, experiment_id=run.experiment_id,
+            )
+
     log.info("run_run.started", run_id=run_id, task_id=self.request.id)
-    return {"run_id": run_id, "status": "pending"}
+    return asyncio.run(_go())
 
 
 @shared_task(name="agentlab.score_run", bind=True)
-async def score_run(self, run_id: str) -> dict[str, Any]:
-    """Run deterministic scoring on a completed Run."""
+def score_run(self, run_id: str) -> dict[str, Any]:
+    """Re-run deterministic scoring on an already finished run."""
+    from apps.api.app.db.session import get_session_factory
+    from agentlab.db.repositories import Repositories
+
+    async def _go() -> dict[str, Any]:
+        factory = get_session_factory()
+        async with factory() as sess:
+            repos = Repositories(sess)
+            run = await repos.runs.get(run_id)
+            if run is None:
+                return {"run_id": run_id, "status": "missing"}
+            case = await repos.cases.get(run.case_id)
+            summary = await _score_and_persist(
+                repositories=repos, run_orm=run, case_orm=case
+            )
+            await sess.commit()
+            return {"run_id": run_id, **summary}
+
     log.info("score_run.started", run_id=run_id, task_id=self.request.id)
-    return {"run_id": run_id, "scores": []}
+    return asyncio.run(_go())
 
 
 @shared_task(name="agentlab.finalize_experiment", bind=True)
-async def finalize_experiment(self, experiment_id: str) -> dict[str, Any]:
-    """Aggregate all run scores, compute metrics, and write a report."""
-    log.info("finalize_experiment.started", experiment_id=experiment_id, task_id=self.request.id)
-    return {"experiment_id": experiment_id, "summary": {}}
+def finalize_experiment(self, experiment_id: str) -> dict[str, Any]:
+    """Aggregate run statuses — Phase 1 placeholder."""
+    log.info("finalize_experiment.started", experiment_id=experiment_id)
+
+    async def _go() -> dict[str, Any]:
+        from apps.api.app.db.session import get_session_factory
+        from agentlab.db.repositories import Repositories
+        factory = get_session_factory()
+        async with factory() as sess:
+            repos = Repositories(sess)
+            breakdown = await repos.runs.aggregate_status(experiment_id)
+            return {"experiment_id": experiment_id, "breakdown": breakdown}
+
+    return asyncio.run(_go())
