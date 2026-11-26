@@ -142,6 +142,18 @@ class ExperimentRepository(BaseRepository[ExperimentORM]):
         await self.s.flush()
         return obj
 
+    async def update_metadata(self, experiment_id: str, **fields: Any) -> ExperimentORM | None:
+        """Merge ``fields`` into the experiment's JSON metadata column."""
+        obj = await self.get(experiment_id)
+        if obj is None:
+            return None
+        merged = dict(obj.metadata or {})
+        merged.update(fields)
+        obj.metadata = merged
+        obj.updated_at = _now_utc()
+        await self.s.flush()
+        return obj
+
 
 # ---------------------------------------------------------------------------
 # Run

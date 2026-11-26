@@ -1,49 +1,39 @@
 # ---------------------------------------------------------------------------
-# Base image — shared Python toolchain for api + worker
+# AgentLab API image — uv workspace install (repo root is the build context)
 # ---------------------------------------------------------------------------
 FROM python:3.11-slim AS python-base
 
+# uv 官方镜像提供静态二进制，避免在容器内额外安装 Python 包管理器
+COPY --from=ghcr.io/astral-sh/uv:0.12.0 /uv /uvx /bin/
+
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
-    PIP_NO_CACHE_DIR=1 \
-    POETRY_VERSION=1.8.3 \
-    POETRY_HOME=/opt/poetry \
-    POETRY_VIRTUALENVS_IN_PROJECT=false \
-    POETRY_NO_INTERACTION=1 \
-    PYSETUP_PATH=/app
+    UV_COMPILE_BYTECODE=1 \
+    UV_LINK_MODE=copy \
+    UV_PROJECT_ENVIRONMENT=/app/.venv
 
-RUN apt-get update && apt-get install -y --no-install-recommends \
-        curl build-essential libpq-dev \
-    && rm -rf /var/lib/apt/lists/* \
-    && curl -sSL https://install.python-poetry.org | python3 - \
-    && ln -s ${POETRY_HOME}/bin/poetry /usr/local/bin/poetry
+# 仅安装 curl 供 healthcheck 使用；Python 依赖均提供 manylinux wheel
+RUN apt-get update && apt-get install -y --no-install-recommends curl \
+    && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /app
 
-# Copy only manifests first — maximise Docker layer cache hits
-COPY pyproject.toml poetry.lock* ./
-COPY packages/core/pyproject.toml       packages/core/
-COPY packages/adapters/pyproject.toml   packages/adapters/
-COPY packages/cli/pyproject.toml        packages/cli/
+# 复制 workspace 清单与源码（uv 需要源码才能构建 workspace 包）
+COPY pyproject.toml uv.lock ./
+COPY packages/core/         packages/core/
+COPY packages/adapters/     packages/adapters/
+COPY packages/cli/          packages/cli/
+COPY apps/api/              apps/api/
+COPY apps/worker/           apps/worker/
+COPY examples/              examples/
+COPY alembic/               alembic/
+COPY alembic.ini            ./
 
-# ---------------------------------------------------------------------------
-# API image
-# ---------------------------------------------------------------------------
-FROM python-base AS api
-
-COPY apps/api/pyproject.toml apps/api/
-COPY alembic/ ./alembic/
-COPY alembic.ini ./
-
-RUN poetry install --no-root
-
-COPY packages/core/agentlab/    packages/core/agentlab/
-COPY packages/adapters/agentlab_adapters/ packages/adapters/agentlab_adapters/
-COPY apps/api/app/              apps/api/app/
-COPY alembic.ini ./
+RUN uv sync --frozen --no-dev
 
 EXPOSE 8000
 
+# API 启动前自动迁移，避免用户手动执行 alembic
 CMD ["sh", "-c", \
-    "poetry run alembic upgrade head && \
-     poetry run uvicorn app.main:app --host 0.0.0.0 --port 8000 --reload"]
+    "uv run --no-sync alembic upgrade head && \
+     uv run --no-sync uvicorn apps.api.app.main:app --host 0.0.0.0 --port 8000"]

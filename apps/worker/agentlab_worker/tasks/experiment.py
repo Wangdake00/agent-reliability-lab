@@ -95,6 +95,32 @@ def _extract_fault_points(fault_spec: dict[str, Any] | None) -> list[tuple[str |
     return out
 
 
+def _build_tool_policy(experiment_metadata: dict[str, Any] | None) -> Any | None:
+    """Build the experiment-level tool policy (allowlist + write-tool deny).
+
+    ``metadata.enforce_tool_policy = False`` can opt out for local debugging;
+    otherwise the platform-level defaults from :class:`Settings` apply.
+    """
+    from agentlab.config import get_settings
+    from agentlab.security.tool_policy import ToolPolicy
+
+    meta = experiment_metadata or {}
+    if meta.get("enforce_tool_policy") is False:
+        return None
+
+    settings = get_settings()
+    return ToolPolicy.from_config(
+        meta.get("tool_allowlist") or settings.tool_allowlist,
+        meta.get("tool_denylist") or settings.tool_denylist,
+    )
+
+
+def _redaction_enabled() -> bool:
+    from agentlab.config import get_settings
+
+    return bool(get_settings().redaction_enabled)
+
+
 # ---------------------------------------------------------------------------
 # Event capture + scoring
 # ---------------------------------------------------------------------------
@@ -107,7 +133,10 @@ async def _emit_trace_events(repositories: Any, run_id: str, final_state: dict[s
     ``run_events``, so the trace has to be materialized as events — otherwise
     trajectory checks always see an empty event list.
     """
+    from agentlab.security.redaction import redact_data
+
     trace = (final_state or {}).get("trace", []) or []
+    redact = _redaction_enabled()
 
     # Node sequence (collapse consecutive repeats) → step-count check
     nodes: list[str] = []
@@ -129,7 +158,24 @@ async def _emit_trace_events(repositories: Any, run_id: str, final_state: dict[s
             node_name=entry.get("node"),
             tool_name=tool,
             call_index=entry.get("call_index"),
-            payload={"args": entry.get("args", {})},
+            payload={"args": redact_data(entry.get("args", {}), enabled=redact)},
+        )
+
+    # 检索调用也记录为工具调用，方便回放/审计
+    for entry in trace:
+        index = entry.get("retrieval")
+        if not index:
+            continue
+        await repositories.run_events.log(
+            run_id,
+            "tool_call",
+            node_name=entry.get("node"),
+            tool_name=str(index),
+            call_index=entry.get("call_index"),
+            payload={
+                "kind": "retrieval",
+                "args": redact_data({"query": entry.get("query")}, enabled=redact),
+            },
         )
 
     # Fault hits / recovery actions → auditable fault trail
@@ -144,12 +190,15 @@ async def _emit_trace_events(repositories: Any, run_id: str, final_state: dict[s
             tool_name=entry.get("tool"),
             call_index=entry.get("call_index"),
             fault_id=fault.get("id"),
-            payload={
-                **fault,
-                "recovered": bool(entry.get("recovered")),
-                "recovery_action": entry.get("recovery_action"),
-                "attempts": entry.get("attempts", 1),
-            },
+            payload=redact_data(
+                {
+                    **fault,
+                    "recovered": bool(entry.get("recovered")),
+                    "recovery_action": entry.get("recovery_action"),
+                    "attempts": entry.get("attempts", 1),
+                },
+                enabled=redact,
+            ),
         )
 
 
@@ -241,6 +290,7 @@ async def _execute_one_run(
     fault_plan_orm: Any | None,
     recording_store: Any,
     experiment_id: str,
+    tool_policy: Any | None = None,
 ) -> dict[str, Any]:
     from agentlab_adapters.langgraph import LangGraphAdapter
     from agentlab.enums import RunKind, RunStatus
@@ -292,6 +342,8 @@ async def _execute_one_run(
         "agent_version_id": agent_version_orm.id,
         "run_kind": run_kind.value,
     }
+    if tool_policy is not None:
+        context["tool_policy"] = tool_policy
 
     if run_kind == RunKind.CLEAN:
         # CLEAN: live execution + record every tool call
@@ -330,11 +382,15 @@ async def _execute_one_run(
             )
         raise
 
+    from agentlab.security.redaction import redact_data
+
     trajectory = result.get("trajectory", [])
     final_state = result.get("final_state", {}) or {}
     trajectory_summary: dict[str, Any] = {
         "num_checkpoints": len(trajectory),
-        "final_state_trace": list(final_state.get("trace", [])),
+        "final_state_trace": redact_data(
+            list(final_state.get("trace", [])), enabled=_redaction_enabled()
+        ),
     }
     fault_summary = _summarize_faults(final_state)
     if fault_summary is not None:
@@ -463,6 +519,9 @@ async def _execute_fork_run_async(
         }
         if domain_plan is not None:
             context["fault_plan"] = domain_plan
+        tool_policy = _build_tool_policy(exp.metadata if exp is not None else None)
+        if tool_policy is not None:
+            context["tool_policy"] = tool_policy
 
         try:
             result = await adapter.fork(cp, state_patch or {}, context=context)
@@ -475,11 +534,15 @@ async def _execute_fork_run_async(
             await sess.commit()
             raise
 
+        from agentlab.security.redaction import redact_data
+
         final_state = result.get("final_state", {}) or {}
         trajectory = await adapter.get_trajectory(result["run_id"])
         summary: dict[str, Any] = {
             "num_checkpoints": len(trajectory),
-            "final_state_trace": list(final_state.get("trace", [])),
+            "final_state_trace": redact_data(
+                list(final_state.get("trace", [])), enabled=_redaction_enabled()
+            ),
             "fork": {
                 "source_run_id": source.id,
                 "source_checkpoint_id": cp,
@@ -524,9 +587,11 @@ async def _execute_fork_run_async(
 
 async def _execute_experiment_async(experiment_id: str) -> dict[str, Any]:
     from apps.api.app.db.session import get_session_factory
+    from agentlab.config import get_settings
     from agentlab.db.repositories import Repositories
     from agentlab.enums import ExperimentStatus, RunKind, RunStatus
     from agentlab.recording.response_store import RecordingStore
+    from agentlab.security.budget import Budget, BudgetTracker
 
     factory = get_session_factory()
 
@@ -588,10 +653,35 @@ async def _execute_experiment_async(experiment_id: str) -> dict[str, Any]:
 
         persisted_runs.sort(key=_kind_order)
 
+        # 实验级预算：metadata.budget 优先，否则使用全局默认值
+        budget = Budget.from_settings(get_settings(), exp.metadata)
+        tracker = BudgetTracker(budget)
+        tool_policy = _build_tool_policy(exp.metadata)
+        budget_exceeded: dict[str, Any] | None = None
+
         results: list[dict[str, Any]] = []
         error_count = 0
 
-        for run_orm in persisted_runs:
+        for index, run_orm in enumerate(persisted_runs):
+            decision = tracker.can_start()
+            if not decision.allowed:
+                # 预算耗尽：剩余 run 不再执行，统一置为 cancelled
+                budget_exceeded = {
+                    "reason": decision.reason,
+                    "exceeded": decision.exceeded,
+                    "usage": tracker.snapshot(),
+                    "remaining_runs": len(persisted_runs) - index,
+                }
+                for remaining in persisted_runs[index:]:
+                    await repos.runs.set_status(
+                        remaining.id,
+                        RunStatus.CANCELLED,
+                        error_message=decision.reason,
+                    )
+                await sess.commit()
+                break
+
+            tracker.mark_started()
             case = next(c for c in cases if c.id == run_orm.case_id)
             try:
                 res = await _execute_one_run(
@@ -602,6 +692,7 @@ async def _execute_experiment_async(experiment_id: str) -> dict[str, Any]:
                     fault_plan_orm=fault_plan,
                     recording_store=recording_store,
                     experiment_id=exp.id,
+                    tool_policy=tool_policy,
                 )
                 results.append(res)
                 await sess.commit()
@@ -613,8 +704,23 @@ async def _execute_experiment_async(experiment_id: str) -> dict[str, Any]:
                 await sess.commit()
                 error_count += 1
 
+            # 成功/失败都计入预算消耗，避免失败重试绕过上限
+            tracker.record(
+                duration_ms=run_orm.duration_ms,
+                cost_usd=run_orm.total_cost_usd,
+                input_tokens=run_orm.input_tokens,
+                output_tokens=run_orm.output_tokens,
+            )
+
         # --- 5. Finalize experiment ---
-        if error_count == len(persisted_runs):
+        if budget_exceeded is not None:
+            final_status = ExperimentStatus.CANCELLED
+            await repos.experiments.update_metadata(
+                exp.id,
+                budget_exceeded=budget_exceeded,
+                budget_usage=tracker.snapshot(),
+            )
+        elif error_count == len(persisted_runs):
             final_status = ExperimentStatus.FAILED
         else:
             final_status = ExperimentStatus.COMPLETED
@@ -634,6 +740,8 @@ async def _execute_experiment_async(experiment_id: str) -> dict[str, Any]:
             "total_runs": len(persisted_runs),
             "errors": error_count,
             "status_breakdown": status_breakdown,
+            "budget": tracker.snapshot(),
+            "budget_exceeded": budget_exceeded,
             "metrics": report.metrics.to_dict(),
             "flaky_cases": report.flaky_cases,
             "per_case": report.per_case,

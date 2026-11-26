@@ -1,34 +1,26 @@
 # ---------------------------------------------------------------------------
-# Next.js web console — standalone Node image
+# AgentLab Next.js console — standalone Node image
+# 构建上下文为仓库根目录，因此所有 COPY 路径都带 apps/web 前缀
 # ---------------------------------------------------------------------------
-FROM node:20-alpine AS node-base
-
-# ---------------------------------------------------------------------------
-# Dependencies
-# ---------------------------------------------------------------------------
-FROM node-base AS deps
+FROM node:20-alpine AS deps
 WORKDIR /app
-COPY apps/web/package.json apps/web/package-lock.json* ./
-RUN npm install
+COPY apps/web/package.json apps/web/package-lock.json ./
+RUN npm ci --no-audit --no-fund
 
-# ---------------------------------------------------------------------------
-# Build
-# ---------------------------------------------------------------------------
-FROM node-base AS builder
+FROM node:20-alpine AS builder
 WORKDIR /app
 COPY --from=deps /app/node_modules ./node_modules
 COPY apps/web/ ./
+ENV NEXT_TELEMETRY_DISABLED=1
 RUN npm run build
 
-# ---------------------------------------------------------------------------
-# Runtime
-# ---------------------------------------------------------------------------
-FROM node-base AS runner
+FROM node:20-alpine AS runner
 WORKDIR /app
 ENV NODE_ENV=production \
-    PORT=3000
+    PORT=3000 \
+    HOSTNAME=0.0.0.0 \
+    NEXT_TELEMETRY_DISABLED=1
 
-# Don't run as root
 RUN addgroup --system --gid 1001 nodejs \
  && adduser  --system --uid 1001 nextjs
 

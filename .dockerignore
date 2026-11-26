@@ -1,0 +1,32 @@
+# VCS / IDE
+.git
+.gitignore
+.idea
+.vscode
+
+# Python
+.venv
+__pycache__
+*.pyc
+.pytest_cache
+.ruff_cache
+.mypy_cache
+
+# Node / Next.js
+node_modules
+.next
+apps/web/node_modules
+apps/web/.next
+
+# Runtime data
+data
+reports
+*.log
+
+# Local env
+.env
+.env.*
+!.env.example
+
+# Test / screenshots
+.screenshots

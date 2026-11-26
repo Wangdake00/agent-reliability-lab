@@ -64,10 +64,14 @@ class LangGraphAdapter(AgentAdapter):
     def _configurable(self, context: dict[str, Any], run: Run) -> dict[str, Any]:
         cfg: dict[str, Any] = {"thread_id": run.thread_id}
         plan = context.get("fault_plan")
-        if plan is not None:
-            cfg["fault_hook"] = LangGraphFaultHook.for_run(run, plan)
+        tool_policy = context.get("tool_policy")
+        # 即使没有故障计划，也需要 hook 来执行工具白名单/安全检查。
+        if plan is not None or tool_policy is not None:
+            cfg["fault_hook"] = LangGraphFaultHook.for_run(
+                run, plan, tool_policy=tool_policy
+            )
         # Pass-through injection for controlled replay / recording / recovery.
-        for key in ("recording", "policy", "recovery"):
+        for key in ("recording", "policy", "recovery", "tool_policy"):
             if context.get(key) is not None:
                 cfg[key] = context[key]
         return cfg

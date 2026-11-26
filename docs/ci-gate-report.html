@@ -1,0 +1,107 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>AgentLab CI 可靠性门禁报告</title>
+<style>
+  :root { color-scheme: light; }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: #f6f8fb; color: #0f172a;
+         font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC",
+                      "Microsoft YaHei", sans-serif; }
+  main { max-width: 1080px; margin: 0 auto; padding: 40px 24px 64px; }
+  h1 { font-size: 30px; margin: 0 0 6px; letter-spacing: -0.02em; }
+  .sub { color: #64748b; font-size: 14px; margin-bottom: 28px; }
+  .cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+            gap: 12px; margin-bottom: 28px; }
+  .card { background: #fff; border: 1px solid #e2e8f0; border-radius: 12px; padding: 16px; }
+  .card-label { color: #64748b; font-size: 12px; }
+  .card-value { font-size: 24px; font-weight: 700; margin-top: 6px; }
+  section { background: #fff; border: 1px solid #e2e8f0; border-radius: 14px;
+             padding: 20px; margin-bottom: 20px; }
+  h2 { font-size: 17px; margin: 0 0 14px; }
+  table { width: 100%; border-collapse: collapse; font-size: 13px; }
+  th { text-align: left; color: #64748b; font-weight: 600; padding: 8px 10px;
+        background: #f8fafc; border-bottom: 1px solid #e2e8f0; }
+  td { padding: 8px 10px; border-bottom: 1px solid #f1f5f9; }
+  .mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; color: #64748b; }
+  .gate.pass { border-color: #86efac; background: #f0fdf4; }
+  .gate.fail { border-color: #fca5a5; background: #fef2f2; }
+  .gate.pass h2 { color: #15803d; }
+  .gate.fail h2 { color: #b91c1c; }
+  ul { margin: 8px 0 0 18px; padding: 0; }
+  li { margin: 4px 0; font-size: 13px; }
+  footer { color: #94a3b8; font-size: 12px; margin-top: 28px; text-align: center; }
+</style>
+</head>
+<body>
+<main>
+  <h1>AgentLab CI 可靠性门禁报告</h1>
+  <div class="sub">AgentLab 阶段 3 · 真实实验数据 · 生成于 2026-11-26 21:38:31 中国标准时间</div>
+
+  <div class="cards">
+        <div class="card">
+          <div class="card-label">任务通过率</div>
+          <div class="card-value">66.7%</div>
+        </div>
+        <div class="card">
+          <div class="card-label">故障恢复率</div>
+          <div class="card-value">50.0%</div>
+        </div>
+        <div class="card">
+          <div class="card-label">故障传播率</div>
+          <div class="card-value">50.0%</div>
+        </div>
+        <div class="card">
+          <div class="card-label">Flaky Rate</div>
+          <div class="card-value">0.0%</div>
+        </div>
+        <div class="card">
+          <div class="card-label">重放一致率</div>
+          <div class="card-value">66.7%</div>
+        </div>
+        <div class="card">
+          <div class="card-label">P95 时延</div>
+          <div class="card-value">14 ms</div>
+        </div>
+        <div class="card">
+          <div class="card-label">平均成本</div>
+          <div class="card-value">$0.000000</div>
+        </div></div>
+
+  
+    <section class="gate pass">
+      <h2>质量门禁：PASS</h2>
+      <p>overall_status = <strong>unchanged</strong></p>
+      <p>未发现回归项。</p>
+    </section>
+    
+
+  <section>
+    <h2>演示用例与覆盖点</h2>
+    <ul><li>suite=recipes-reliability</li><li>baseline=baseline</li><li>candidate=candidate</li><li>两组均为 mitigated，用于验证门禁在健康变更上放行</li></ul>
+  </section>
+
+  <section>
+    <h2>按用例聚合（每 run_kind 独立统计）</h2>
+    <table>
+      <thead><tr><th>Case</th><th>Run kind</th><th>状态</th>
+      <th>Trials</th><th>Passed</th><th>Failed</th></tr></thead>
+      <tbody><tr><td>f24cf433225b…</td><td>clean</td><td>passed</td><td>1</td><td>1</td><td>0</td></tr><tr><td>f24cf433225b…</td><td>faulted</td><td>failed</td><td>1</td><td>0</td><td>1</td></tr><tr><td>f24cf433225b…</td><td>mitigated</td><td>passed</td><td>1</td><td>1</td><td>0</td></tr></tbody>
+    </table>
+  </section>
+
+  <section>
+    <h2>Run 明细</h2>
+    <table>
+      <thead><tr><th>Run</th><th>Kind</th><th>状态</th><th>耗时 (ms)</th>
+      <th>已恢复</th><th>已传播</th></tr></thead>
+      <tbody><tr><td class='mono'>ad5632948a…</td><td>clean</td><td>completed</td><td>14</td><td>否</td><td>否</td></tr><tr><td class='mono'>71deac0ab9…</td><td>faulted</td><td>failed</td><td>9</td><td>否</td><td>是</td></tr><tr><td class='mono'>9061cdc25e…</td><td>mitigated</td><td>completed</td><td>15</td><td>是</td><td>否</td></tr></tbody>
+    </table>
+  </section>
+
+  <footer>AgentLab — 故障注入 · 受控重放 · 版本回归</footer>
+</main>
+</body>
+</html>

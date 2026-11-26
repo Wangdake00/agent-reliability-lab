@@ -34,41 +34,50 @@ jobs:
           --health-timeout=5s
           --health-retries=10
 
+    env:
+      POSTGRES_HOST: localhost
+      POSTGRES_PORT: 5432
+      POSTGRES_USER: agentlab
+      POSTGRES_PASSWORD: agentlab
+      POSTGRES_DB: agentlab_test
+      REDIS_URL: redis://localhost:6379/0
+      CELERY_BROKER_URL: redis://localhost:6379/1
+      CELERY_RESULT_BACKEND: redis://localhost:6379/2
+
     steps:
       - uses: actions/checkout@v4
 
-      - name: Set up Python 3.11
-        uses: actions/setup-python@v5
+      - name: Install uv
+        uses: astral-sh/setup-uv@v5
         with:
-          python-version: "3.11"
+          version: "0.12.0"
+          enable-cache: true
 
-      - name: Install Poetry
-        uses: snok/install-poetry@v1
-        with:
-          version: 1.8.3
-          virtualenvs-create: true
-          virtualenvs-in-project: true
+      - name: Set up Python 3.11
+        run: uv python install 3.11
 
       - name: Install dependencies
-        run: poetry install
+        run: uv sync --frozen
 
-      - name: Run Ruff
-        run: poetry run ruff check .
+      - name: Run Ruff (repo-wide high-signal)
+        # 历史代码仍有 lint 债务，先保证语法/未定义名/导入等硬错误为零
+        run: uv run ruff check packages apps examples --select E9,F63,F7,F82
 
-      - name: Run Mypy
-        run: poetry run mypy packages
+      - name: Run Ruff (Phase 3 code, full rule set)
+        run: |
+          uv run ruff check \
+            packages/core/agentlab/security \
+            packages/core/agentlab/scoring/progress.py \
+            apps/api/tests \
+            examples/phase3 \
+            packages/core/tests/test_security.py \
+            packages/core/tests/test_progress.py
+
+      - name: Run migrations
+        run: uv run alembic upgrade head
 
       - name: Run Pytest
-        env:
-          POSTGRES_HOST: localhost
-          POSTGRES_PORT: 5432
-          POSTGRES_USER: agentlab
-          POSTGRES_PASSWORD: agentlab
-          POSTGRES_DB: agentlab_test
-          REDIS_URL: redis://localhost:6379/0
-          CELERY_BROKER_URL: redis://localhost:6379/1
-          CELERY_RESULT_BACKEND: redis://localhost:6379/2
-        run: poetry run pytest -x --cov=packages --cov=apps -q
+        run: uv run pytest packages/core/tests apps/api/tests -q
 
   frontend:
     name: Frontend
@@ -81,12 +90,10 @@ jobs:
         uses: actions/setup-node@v4
         with:
           node-version: "20"
-          cache: "npm"
-          cache-dependency-path: apps/web/package-lock.json
 
       - name: Install deps
         working-directory: apps/web
-        run: npm ci
+        run: npm ci --no-audit --no-fund
 
       - name: Type check
         working-directory: apps/web

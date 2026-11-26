@@ -49,6 +49,16 @@ class Settings(BaseSettings):
     experiment_timeout_seconds: int = 600
     run_timeout_seconds: int = 120
 
+    # Phase 3 — 数据安全与实验预算
+    # 逗号分隔的工具白名单 / 黑名单；写操作工具默认拒绝
+    tool_allowlist: str = "search_pois,lookup_documents"
+    tool_denylist: str = ""
+    redaction_enabled: bool = True
+    default_max_runs: int = 200
+    default_max_cost_usd: float = 5.0
+    default_max_duration_seconds: int = 1800
+    default_max_tokens: int | None = None
+
     # Langfuse (optional)
     langfuse_public_key: str | None = None
     langfuse_secret_key: str | None = None

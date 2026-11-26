@@ -80,12 +80,16 @@ class LangGraphFaultHook:
     async callbacks that the adapter calls from inside its node wrappers.
     Keeping LangGraph out of this module avoids a hard import dependency and
     makes the hook unit-testable with plain fake callables.
+
+    ``tool_policy`` 是可选的实验级工具白名单：工具调用在故障决策之前先做
+    安全检查，避免评测过程触发真实写操作。
     """
 
     engine: FaultInjectionEngine
     run_state: FaultRunState
     tracker: RunCallTracker
     run: Run
+    tool_policy: Any | None = None
 
     async def on_model_call(
         self,
@@ -114,7 +118,13 @@ class LangGraphFaultHook:
         tool: str,
         args: Any,
     ) -> tuple[InjectedFault | None, RunEvent | None]:
-        """Called before a tool invocation inside a node."""
+        """Called before a tool invocation inside a node.
+
+        工具白名单在故障引擎之前执行：被拒绝的调用直接抛出
+        :class:`ToolNotAllowedError`，不会被故障注入掩盖。
+        """
+        if self.tool_policy is not None:
+            self.tool_policy.check(tool)
         ctx = CallContext(
             layer=FaultLayer.TOOL,
             node=node,
@@ -156,6 +166,7 @@ class LangGraphFaultHook:
         cls,
         run: Run,
         plan: "FaultPlan | None",
+        tool_policy: Any | None = None,
     ) -> "LangGraphFaultHook":
         """Build a fresh hook for one run."""
         return cls(
@@ -163,6 +174,7 @@ class LangGraphFaultHook:
             run_state=FaultRunState(),
             tracker=RunCallTracker(run_id=run.id),
             run=run,
+            tool_policy=tool_policy,
         )
 
 

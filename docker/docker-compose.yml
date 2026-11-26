@@ -9,11 +9,13 @@
 #   worker     — Celery worker pool
 #   web        — Next.js console (port 3000)
 #
-# Usage:
-#   docker compose up -d              # start everything
-#   docker compose up --build api     # rebuild and restart api only
-#   docker compose logs -f worker     # tail worker logs
-#   docker compose down -v            # teardown + wipe postgres volume
+# Usage (from the repository root):
+#   docker compose -f docker/docker-compose.yml up -d --build
+#   docker compose -f docker/docker-compose.yml logs -f worker
+#   docker compose -f docker/docker-compose.yml down -v
+#
+# NOTE: build context is the repo root (".."), because the Dockerfiles need
+# the uv workspace manifests (pyproject.toml + uv.lock).
 # ---------------------------------------------------------------------------
 
 name: agentlab
@@ -54,7 +56,7 @@ services:
 
   api:
     build:
-      context: .
+      context: ..
       dockerfile: docker/Dockerfile.api
     container_name: agentlab-api
     restart: unless-stopped
@@ -75,16 +77,31 @@ services:
       CELERY_RESULT_BACKEND: redis://redis:6379/2
       LANGFUSE_PUBLIC_KEY: ${LANGFUSE_PUBLIC_KEY:-}
       LANGFUSE_SECRET_KEY: ${LANGFUSE_SECRET_KEY:-}
+      TOOL_ALLOWLIST: ${TOOL_ALLOWLIST:-search_pois,lookup_documents}
+      TOOL_DENYLIST: ${TOOL_DENYLIST:-}
+      REDACTION_ENABLED: ${REDACTION_ENABLED:-true}
+      DEFAULT_MAX_RUNS: ${DEFAULT_MAX_RUNS:-200}
+      DEFAULT_MAX_COST_USD: ${DEFAULT_MAX_COST_USD:-5.0}
+      DEFAULT_MAX_DURATION_SECONDS: ${DEFAULT_MAX_DURATION_SECONDS:-1800}
     ports:
       - "8000:8000"
     volumes:
-      - ./packages/core:/app/packages/core
-      - ./packages/adapters:/app/packages/adapters
-      - ./apps/api:/app/apps/api
+      # 开发期源码热更新（依赖已固化在镜像内的 .venv）
+      - ../packages/core:/app/packages/core
+      - ../packages/adapters:/app/packages/adapters
+      - ../packages/cli:/app/packages/cli
+      - ../apps/api:/app/apps/api
+      - ../apps/worker:/app/apps/worker
+      - ../examples:/app/examples
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://localhost:8000/health"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
 
   worker:
     build:
-      context: .
+      context: ..
       dockerfile: docker/Dockerfile.worker
     container_name: agentlab-worker
     restart: unless-stopped
@@ -103,33 +120,34 @@ services:
       REDIS_URL: redis://redis:6379/0
       CELERY_BROKER_URL: redis://redis:6379/1
       CELERY_RESULT_BACKEND: redis://redis:6379/2
-    command: >
-      sh -c "
-        cd /app &&
-        poetry run alembic upgrade head &&
-        poetry run celery -A agentlab_worker.celery_app worker --loglevel=info --concurrency=4
-      "
+      WORKER_CONCURRENCY: ${WORKER_CONCURRENCY:-4}
+      TOOL_ALLOWLIST: ${TOOL_ALLOWLIST:-search_pois,lookup_documents}
+      TOOL_DENYLIST: ${TOOL_DENYLIST:-}
+      REDACTION_ENABLED: ${REDACTION_ENABLED:-true}
+      DEFAULT_MAX_RUNS: ${DEFAULT_MAX_RUNS:-200}
+      DEFAULT_MAX_COST_USD: ${DEFAULT_MAX_COST_USD:-5.0}
+      DEFAULT_MAX_DURATION_SECONDS: ${DEFAULT_MAX_DURATION_SECONDS:-1800}
     volumes:
-      - ./packages/core:/app/packages/core
-      - ./packages/adapters:/app/packages/adapters
-      - ./apps/worker:/app/apps/worker
+      - ../packages/core:/app/packages/core
+      - ../packages/adapters:/app/packages/adapters
+      - ../packages/cli:/app/packages/cli
+      - ../apps/api:/app/apps/api
+      - ../apps/worker:/app/apps/worker
+      - ../examples:/app/examples
 
   web:
     build:
-      context: .
+      context: ..
       dockerfile: docker/Dockerfile.web
     container_name: agentlab-web
     restart: unless-stopped
     depends_on:
-      - api
+      api:
+        condition: service_healthy
     environment:
       NEXT_PUBLIC_API_URL: ${NEXT_PUBLIC_API_URL:-http://localhost:8000/api/v1}
     ports:
       - "3000:3000"
-    volumes:
-      - ./apps/web:/app/apps/web
-      - /app/apps/web/node_modules
-      - /app/apps/web/.next
 
 volumes:
   agentlab-postgres:
