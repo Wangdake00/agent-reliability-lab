@@ -21,11 +21,33 @@ const METRIC_LABELS: Array<[string, string]> = [
   ["pass_rate", "任务通过率"],
   ["fault_recovery_rate", "故障恢复率"],
   ["fault_propagation_rate", "故障传播率"],
-  ["flaky_rate", "Flaky Rate"],
+  ["flaky_rate", "结果波动率"],
   ["replay_consistency_rate", "重放一致率"],
-  ["p95_duration_ms", "P95 时延 (ms)"],
-  ["avg_cost_usd", "平均成本 ($)"],
+  ["p95_duration_ms", "P95 时延（毫秒）"],
+  ["avg_cost_usd", "平均成本（美元）"],
 ];
+
+const STATUS_LABELS: Record<string, string> = {
+  draft: "草稿",
+  queued: "排队中",
+  pending: "待运行",
+  running: "运行中",
+  evaluating: "评估中",
+  completed: "已完成",
+  passed: "通过",
+  failed: "失败",
+  cancelled: "已取消",
+  timeout: "超时",
+  improved: "有改善",
+  regressed: "有回归",
+  unchanged: "无变化",
+};
+
+const RUN_KIND_LABELS: Record<string, string> = {
+  clean: "无故障",
+  faulted: "故障",
+  mitigated: "恢复",
+};
 
 export default function ReportsPage() {
   const [experiments, setExperiments] = useState<ExperimentSummary[]>([]);
@@ -93,7 +115,7 @@ export default function ReportsPage() {
   return (
     <main className="max-w-6xl mx-auto px-6 py-10">
       <div className="mb-6">
-        <h1 className="text-2xl font-bold">Reports &amp; Regression</h1>
+        <h1 className="text-2xl font-bold">报告与版本回归</h1>
         <p className="text-slate-500 text-sm">
           实验聚合指标、逐用例明细，以及基线 ↔ 候选版本的回归门禁结论。
         </p>
@@ -119,7 +141,7 @@ export default function ReportsPage() {
           <option value="">选择实验查看报告</option>
           {experiments.map((exp) => (
             <option key={exp.id} value={exp.id}>
-              {exp.name}（{exp.status}）
+              {exp.name}（{STATUS_LABELS[exp.status] ?? exp.status}）
             </option>
           ))}
         </select>
@@ -146,7 +168,7 @@ export default function ReportsPage() {
               </div>
             ))}
             <div className="bg-white border rounded-xl p-4">
-              <div className="text-xs text-slate-500">Run 通过</div>
+              <div className="text-xs text-slate-500">运行通过</div>
               <div className="text-xl font-semibold mt-1">
                 {report.scoring.runs_passed ?? 0} / {report.total_runs}
               </div>
@@ -160,12 +182,12 @@ export default function ReportsPage() {
             <table className="w-full text-sm">
               <thead className="bg-slate-50 text-slate-500 text-left">
                 <tr>
-                  <th className="px-5 py-2.5 font-medium">Case</th>
-                  <th className="px-5 py-2.5 font-medium">Kind</th>
+                  <th className="px-5 py-2.5 font-medium">用例 ID</th>
+                  <th className="px-5 py-2.5 font-medium">类型</th>
                   <th className="px-5 py-2.5 font-medium">状态</th>
-                  <th className="px-5 py-2.5 font-medium">Trials</th>
-                  <th className="px-5 py-2.5 font-medium">Passed</th>
-                  <th className="px-5 py-2.5 font-medium">Failed</th>
+                  <th className="px-5 py-2.5 font-medium">总轮次</th>
+                  <th className="px-5 py-2.5 font-medium">通过轮次</th>
+                  <th className="px-5 py-2.5 font-medium">失败轮次</th>
                 </tr>
               </thead>
               <tbody>
@@ -174,8 +196,12 @@ export default function ReportsPage() {
                     <td className="px-5 py-2.5 text-xs text-slate-500">
                       {String(row.case_id ?? "")}
                     </td>
-                    <td className="px-5 py-2.5">{String(row.run_kind ?? "")}</td>
-                    <td className="px-5 py-2.5">{String(row.status ?? "")}</td>
+                    <td className="px-5 py-2.5">
+                      {RUN_KIND_LABELS[String(row.run_kind)] ?? String(row.run_kind ?? "")}
+                    </td>
+                    <td className="px-5 py-2.5">
+                      {STATUS_LABELS[String(row.status)] ?? String(row.status ?? "")}
+                    </td>
                     <td className="px-5 py-2.5">{String(row.trials_total ?? 0)}</td>
                     <td className="px-5 py-2.5">{String(row.trials_passed ?? 0)}</td>
                     <td className="px-5 py-2.5">{String(row.trials_failed ?? 0)}</td>
@@ -187,15 +213,15 @@ export default function ReportsPage() {
 
           <section className="bg-white border rounded-xl overflow-hidden mb-6">
             <div className="px-5 py-4 border-b">
-              <h2 className="font-semibold">Run 明细</h2>
+              <h2 className="font-semibold">运行明细</h2>
             </div>
             <table className="w-full text-sm">
               <thead className="bg-slate-50 text-slate-500 text-left">
                 <tr>
-                  <th className="px-5 py-2.5 font-medium">Run</th>
-                  <th className="px-5 py-2.5 font-medium">Kind</th>
+                  <th className="px-5 py-2.5 font-medium">运行 ID</th>
+                  <th className="px-5 py-2.5 font-medium">类型</th>
                   <th className="px-5 py-2.5 font-medium">状态</th>
-                  <th className="px-5 py-2.5 font-medium">耗时 (ms)</th>
+                  <th className="px-5 py-2.5 font-medium">耗时（毫秒）</th>
                   <th className="px-5 py-2.5 font-medium">已恢复</th>
                   <th className="px-5 py-2.5 font-medium">已传播</th>
                 </tr>
@@ -209,8 +235,12 @@ export default function ReportsPage() {
                       <td className="px-5 py-2.5 text-xs text-slate-400">
                         {String(run.id).slice(0, 12)}…
                       </td>
-                      <td className="px-5 py-2.5">{String(run.run_kind)}</td>
-                      <td className="px-5 py-2.5">{String(run.status)}</td>
+                      <td className="px-5 py-2.5">
+                        {RUN_KIND_LABELS[String(run.run_kind)] ?? String(run.run_kind)}
+                      </td>
+                      <td className="px-5 py-2.5">
+                        {STATUS_LABELS[String(run.status)] ?? String(run.status)}
+                      </td>
                       <td className="px-5 py-2.5 text-slate-500">
                         {run.duration_ms != null ? String(run.duration_ms) : "—"}
                       </td>
@@ -232,7 +262,7 @@ export default function ReportsPage() {
       <section className="bg-white border rounded-xl p-6">
         <h2 className="font-semibold mb-1">版本回归对比</h2>
         <p className="text-xs text-slate-500 mb-4">
-          先把基线实验捕获为 Baseline，再选择候选实验运行对比，输出质量门禁结论。
+          先将基线实验保存为基线，再选择候选实验运行对比，输出质量门禁结论。
         </p>
         <div className="grid md:grid-cols-2 gap-4 mb-4">
           <div>
@@ -258,7 +288,7 @@ export default function ReportsPage() {
             </button>
             {baselineId && (
               <div className="mt-2 text-xs text-emerald-600 break-all">
-                baseline_id: {baselineId}
+                基线 ID：{baselineId}
               </div>
             )}
           </div>
@@ -295,9 +325,9 @@ export default function ReportsPage() {
             }`}
           >
             <div className="font-semibold">
-              质量门禁：{regression.gate_passed ? "PASS" : "FAIL"}
+              质量门禁：{regression.gate_passed ? "通过" : "未通过"}
               <span className="ml-2 text-sm font-normal text-slate-600">
-                overall = {regression.overall_status}
+                总体状态：{STATUS_LABELS[regression.overall_status] ?? regression.overall_status}
               </span>
             </div>
             {(regression.gate_failures ?? []).length > 0 && (

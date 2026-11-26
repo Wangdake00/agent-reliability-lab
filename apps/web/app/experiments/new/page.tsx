@@ -72,7 +72,7 @@ export default function NewExperimentPage() {
   const submit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!name.trim() || !agentId || !versionId || !suiteId) {
-      setError("请填写名称，并选择 Agent、版本与测试集");
+      setError("请填写名称，并选择智能体、版本与测试集");
       return;
     }
     setSubmitting(true);
@@ -106,13 +106,13 @@ export default function NewExperimentPage() {
       <div className="mt-3 mb-6">
         <h1 className="text-2xl font-bold">创建实验</h1>
         <p className="text-slate-500 text-sm">
-          选择 Agent 版本、测试集与故障计划，展开 Clean / Faulted / Mitigated 运行。
+          选择智能体版本、测试集与故障计划，生成无故障、故障和恢复运行。
         </p>
       </div>
 
       {!ready && !error && (
         <div className="bg-amber-50 border border-amber-200 text-amber-700 rounded-xl p-4 text-sm mb-4">
-          请先在「Agents」注册 Agent 与版本，并在「Test Suites」创建带用例的测试集。
+          请先在「智能体」注册智能体与版本，并在「测试集」创建带用例的测试集。
         </div>
       )}
       {error && (
@@ -137,13 +137,13 @@ export default function NewExperimentPage() {
 
         <div className="grid md:grid-cols-2 gap-4">
           <div>
-            <label className="block text-sm font-medium mb-1">Agent *</label>
+            <label className="block text-sm font-medium mb-1">智能体 *</label>
             <select
               value={agentId}
               onChange={(e) => setAgentId(e.target.value)}
               className="w-full border rounded-lg px-3 py-2 text-sm bg-white"
             >
-              <option value="">选择 Agent</option>
+              <option value="">选择智能体</option>
               {agents.map((a) => (
                 <option key={a.id} value={a.id}>
                   {a.name}
@@ -189,7 +189,7 @@ export default function NewExperimentPage() {
               onChange={(e) => setPlanId(e.target.value)}
               className="w-full border rounded-lg px-3 py-2 text-sm bg-white"
             >
-              <option value="">无故障（仅 CLEAN 运行）</option>
+              <option value="">不注入故障</option>
               {plans.map((p) => (
                 <option key={p.id} value={p.id}>
                   {p.name} (v{p.version})
@@ -222,7 +222,7 @@ export default function NewExperimentPage() {
             />
           </div>
           <div>
-            <label className="block text-sm font-medium mb-1">预算 max_runs</label>
+            <label className="block text-sm font-medium mb-1">运行次数预算</label>
             <input
               type="number"
               min={1}
@@ -240,7 +240,7 @@ export default function NewExperimentPage() {
             onChange={(e) => setMitigation(e.target.checked)}
             className="rounded"
           />
-          启用 Mitigated 恢复运行（重试/降级策略）
+          启用恢复运行（重试 / 降级策略）
         </label>
 
         <button

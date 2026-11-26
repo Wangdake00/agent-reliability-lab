@@ -11,7 +11,7 @@
 ```
 AgentLab/
 ├── pyproject.toml              # Poetry workspace 根
-├── docker/docker-compose.yml   # 一键启动 postgres/redis/api/worker/web
+├── docker-compose.yml          # 一键启动 postgres/redis/api/worker/web
 ├── docker/Dockerfile.*         # 三个服务的镜像
 ├── alembic.ini + alembic/      # 数据库迁移
 ├── .github/workflows/ci.yml    # CI 骨架

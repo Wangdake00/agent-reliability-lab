@@ -93,7 +93,7 @@ export default function SuitesPage() {
   return (
     <main className="max-w-6xl mx-auto px-6 py-10">
       <div className="mb-6">
-        <h1 className="text-2xl font-bold">Test Suites</h1>
+        <h1 className="text-2xl font-bold">测试集</h1>
         <p className="text-slate-500 text-sm">
           管理测试集、测试用例与确定性断言（预期工具轨迹、步数范围）。
         </p>
@@ -171,7 +171,7 @@ export default function SuitesPage() {
                   <thead className="bg-slate-50 text-slate-500 text-left">
                     <tr>
                       <th className="px-5 py-2.5 font-medium">用例</th>
-                      <th className="px-5 py-2.5 font-medium">输入 query</th>
+                      <th className="px-5 py-2.5 font-medium">输入内容</th>
                       <th className="px-5 py-2.5 font-medium">预期工具</th>
                       <th className="px-5 py-2.5 font-medium">步数</th>
                     </tr>
@@ -220,7 +220,7 @@ export default function SuitesPage() {
                   <input
                     value={caseQuery}
                     onChange={(e) => setCaseQuery(e.target.value)}
-                    placeholder="输入 query，如 hangzhou"
+                    placeholder="输入内容，如 hangzhou"
                     className="border rounded-lg px-3 py-2 text-sm"
                   />
                   <input

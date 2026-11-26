@@ -10,11 +10,11 @@
 #   web        — Next.js console (port 3000)
 #
 # Usage (from the repository root):
-#   docker compose -f docker/docker-compose.yml up -d --build
-#   docker compose -f docker/docker-compose.yml logs -f worker
-#   docker compose -f docker/docker-compose.yml down -v
+#   docker compose up -d --build
+#   docker compose logs -f worker
+#   docker compose down -v
 #
-# NOTE: build context is the repo root (".."), because the Dockerfiles need
+# NOTE: build context is the repo root ("."), because the Dockerfiles need
 # the uv workspace manifests (pyproject.toml + uv.lock).
 # ---------------------------------------------------------------------------
 
@@ -56,7 +56,7 @@ services:
 
   api:
     build:
-      context: ..
+      context: .
       dockerfile: docker/Dockerfile.api
     container_name: agentlab-api
     restart: unless-stopped
@@ -87,12 +87,12 @@ services:
       - "8000:8000"
     volumes:
       # 开发期源码热更新（依赖已固化在镜像内的 .venv）
-      - ../packages/core:/app/packages/core
-      - ../packages/adapters:/app/packages/adapters
-      - ../packages/cli:/app/packages/cli
-      - ../apps/api:/app/apps/api
-      - ../apps/worker:/app/apps/worker
-      - ../examples:/app/examples
+      - ./packages/core:/app/packages/core
+      - ./packages/adapters:/app/packages/adapters
+      - ./packages/cli:/app/packages/cli
+      - ./apps/api:/app/apps/api
+      - ./apps/worker:/app/apps/worker
+      - ./examples:/app/examples
     healthcheck:
       test: ["CMD", "curl", "-fsS", "http://localhost:8000/health"]
       interval: 10s
@@ -101,7 +101,7 @@ services:
 
   worker:
     build:
-      context: ..
+      context: .
       dockerfile: docker/Dockerfile.worker
     container_name: agentlab-worker
     restart: unless-stopped
@@ -120,6 +120,7 @@ services:
       REDIS_URL: redis://redis:6379/0
       CELERY_BROKER_URL: redis://redis:6379/1
       CELERY_RESULT_BACKEND: redis://redis:6379/2
+      RECORDING_TTL_SECONDS: ${RECORDING_TTL_SECONDS:-86400}
       WORKER_CONCURRENCY: ${WORKER_CONCURRENCY:-4}
       TOOL_ALLOWLIST: ${TOOL_ALLOWLIST:-search_pois,lookup_documents}
       TOOL_DENYLIST: ${TOOL_DENYLIST:-}
@@ -128,16 +129,16 @@ services:
       DEFAULT_MAX_COST_USD: ${DEFAULT_MAX_COST_USD:-5.0}
       DEFAULT_MAX_DURATION_SECONDS: ${DEFAULT_MAX_DURATION_SECONDS:-1800}
     volumes:
-      - ../packages/core:/app/packages/core
-      - ../packages/adapters:/app/packages/adapters
-      - ../packages/cli:/app/packages/cli
-      - ../apps/api:/app/apps/api
-      - ../apps/worker:/app/apps/worker
-      - ../examples:/app/examples
+      - ./packages/core:/app/packages/core
+      - ./packages/adapters:/app/packages/adapters
+      - ./packages/cli:/app/packages/cli
+      - ./apps/api:/app/apps/api
+      - ./apps/worker:/app/apps/worker
+      - ./examples:/app/examples
 
   web:
     build:
-      context: ..
+      context: .
       dockerfile: docker/Dockerfile.web
     container_name: agentlab-web
     restart: unless-stopped

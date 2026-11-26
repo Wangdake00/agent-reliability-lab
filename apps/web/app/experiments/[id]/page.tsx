@@ -21,6 +21,24 @@ const STATUS_STYLES: Record<string, string> = {
   timeout: "bg-amber-100 text-amber-700",
 };
 
+const STATUS_LABELS: Record<string, string> = {
+  draft: "草稿",
+  queued: "排队中",
+  pending: "待运行",
+  running: "运行中",
+  evaluating: "评估中",
+  completed: "已完成",
+  failed: "失败",
+  cancelled: "已取消",
+  timeout: "超时",
+};
+
+const RUN_KIND_LABELS: Record<string, string> = {
+  clean: "无故障",
+  faulted: "故障",
+  mitigated: "恢复",
+};
+
 function StatusBadge({ status }: { status: string }) {
   return (
     <span
@@ -28,7 +46,7 @@ function StatusBadge({ status }: { status: string }) {
         STATUS_STYLES[status] ?? "bg-slate-100 text-slate-600"
       }`}
     >
-      {status}
+      {STATUS_LABELS[status] ?? status}
     </span>
   );
 }
@@ -121,7 +139,9 @@ export default function ExperimentDetailPage() {
     setError(null);
     try {
       const result = await submitExperiment(experimentId);
-      setNotice(`实验已提交（${result.status}），等待 Worker 执行…`);
+      setNotice(
+        `实验已提交（${STATUS_LABELS[result.status] ?? result.status}），等待执行器处理…`
+      );
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
     }
@@ -133,7 +153,7 @@ export default function ExperimentDetailPage() {
     setError(null);
     try {
       await cancelExperiment(experimentId);
-      setNotice("已请求取消，Worker 将在当前 run 结束后停止。");
+      setNotice("已请求取消，执行器将在当前运行结束后停止。");
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
     }
@@ -154,7 +174,7 @@ export default function ExperimentDetailPage() {
         <div className="mt-3 flex items-start justify-between gap-4">
           <div>
             <h1 className="text-2xl font-bold">
-              {snapshot?.name ?? "Experiment"}
+              {snapshot?.name ?? "实验详情"}
             </h1>
             <p className="text-xs text-slate-400 mt-1">{experimentId}</p>
           </div>
@@ -166,7 +186,7 @@ export default function ExperimentDetailPage() {
                   : "bg-slate-100 text-slate-500"
               }`}
             >
-              {live ? "SSE 实时" : "轮询 / 已结束"}
+              {live ? "实时推送" : "轮询 / 已结束"}
             </span>
             <button
               onClick={() => void submit()}
@@ -204,7 +224,7 @@ export default function ExperimentDetailPage() {
               <div className="flex items-center gap-3">
                 <StatusBadge status={snapshot.status} />
                 <span className="text-sm text-slate-500">
-                  {snapshot.finished_runs} / {snapshot.total_runs} runs
+                  {snapshot.finished_runs} / {snapshot.total_runs} 次运行
                 </span>
               </div>
               <span className="text-sm font-medium text-slate-700">
@@ -226,7 +246,9 @@ export default function ExperimentDetailPage() {
                 ["cancelled", counts.cancelled ?? 0],
               ].map(([label, value]) => (
                 <div key={String(label)} className="bg-slate-50 rounded-lg p-3">
-                  <div className="text-xs text-slate-500">{label}</div>
+                  <div className="text-xs text-slate-500">
+                    {STATUS_LABELS[String(label)] ?? label}
+                  </div>
                   <div className="text-xl font-semibold mt-1">{value}</div>
                 </div>
               ))}
@@ -235,18 +257,18 @@ export default function ExperimentDetailPage() {
 
           <section className="bg-white border rounded-xl overflow-hidden">
             <div className="px-5 py-4 border-b">
-              <h2 className="font-semibold">Run 明细</h2>
+              <h2 className="font-semibold">运行明细</h2>
               <p className="text-xs text-slate-500 mt-1">
-                CLEAN → FAULTED → MITIGATED，按 kind 与 trial 排列。
+                无故障 → 故障 → 恢复，按运行类型与轮次排列。
               </p>
             </div>
             <table className="w-full text-sm">
               <thead className="bg-slate-50 text-slate-500 text-left">
                 <tr>
-                  <th className="px-5 py-3 font-medium">Run</th>
-                  <th className="px-5 py-3 font-medium">Case</th>
-                  <th className="px-5 py-3 font-medium">Kind</th>
-                  <th className="px-5 py-3 font-medium">Trial</th>
+                  <th className="px-5 py-3 font-medium">运行 ID</th>
+                  <th className="px-5 py-3 font-medium">用例 ID</th>
+                  <th className="px-5 py-3 font-medium">类型</th>
+                  <th className="px-5 py-3 font-medium">轮次</th>
                   <th className="px-5 py-3 font-medium">状态</th>
                   <th className="px-5 py-3 font-medium">耗时</th>
                 </tr>
@@ -260,7 +282,9 @@ export default function ExperimentDetailPage() {
                     <td className="px-5 py-3 text-xs text-slate-500">
                       {run.case_id}
                     </td>
-                    <td className="px-5 py-3">{run.run_kind}</td>
+                    <td className="px-5 py-3">
+                      {RUN_KIND_LABELS[run.run_kind] ?? run.run_kind}
+                    </td>
                     <td className="px-5 py-3">{run.trial_no}</td>
                     <td className="px-5 py-3">
                       <StatusBadge status={run.status} />
@@ -271,7 +295,7 @@ export default function ExperimentDetailPage() {
                       )}
                     </td>
                     <td className="px-5 py-3 text-slate-500">
-                      {run.duration_ms != null ? `${run.duration_ms} ms` : "—"}
+                      {run.duration_ms != null ? `${run.duration_ms} 毫秒` : "—"}
                     </td>
                   </tr>
                 ))}

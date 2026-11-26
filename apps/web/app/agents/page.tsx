@@ -60,7 +60,7 @@ export default function AgentsPage() {
     setNotice(null);
     try {
       const created = await createAgent({ name: name.trim(), description });
-      setNotice(`已注册 Agent：${created.name}`);
+      setNotice(`已注册智能体：${created.name}`);
       setName("");
       setDescription("");
       await load();
@@ -88,9 +88,9 @@ export default function AgentsPage() {
   return (
     <main className="max-w-6xl mx-auto px-6 py-10">
       <div className="mb-6">
-        <h1 className="text-2xl font-bold">Agents</h1>
+        <h1 className="text-2xl font-bold">智能体</h1>
         <p className="text-slate-500 text-sm">
-          注册被测 Agent 及其版本快照。实验通过「Agent + 版本」定位被测对象。
+          注册被测智能体及其版本快照。实验通过“智能体 + 版本”定位被测对象。
         </p>
       </div>
 
@@ -110,7 +110,7 @@ export default function AgentsPage() {
         className="bg-white border rounded-xl p-5 mb-6 flex flex-wrap items-end gap-3"
       >
         <div className="flex-1 min-w-[200px]">
-          <label className="block text-xs text-slate-500 mb-1">Agent 名称 *</label>
+          <label className="block text-xs text-slate-500 mb-1">智能体名称 *</label>
           <input
             value={name}
             onChange={(e) => setName(e.target.value)}
@@ -123,7 +123,7 @@ export default function AgentsPage() {
           <input
             value={description}
             onChange={(e) => setDescription(e.target.value)}
-            placeholder="LangGraph 旅行规划 Agent"
+            placeholder="LangGraph 旅行规划智能体"
             className="w-full border rounded-lg px-3 py-2 text-sm"
           />
         </div>
@@ -131,7 +131,7 @@ export default function AgentsPage() {
           type="submit"
           className="px-4 py-2 bg-brand-600 text-white rounded-lg text-sm font-medium hover:bg-brand-700"
         >
-          注册 Agent
+          注册智能体
         </button>
       </form>
 
@@ -140,7 +140,7 @@ export default function AgentsPage() {
           <thead className="bg-slate-50 text-slate-500 text-left">
             <tr>
               <th className="px-5 py-3 font-medium">名称</th>
-              <th className="px-5 py-3 font-medium">Adapter</th>
+              <th className="px-5 py-3 font-medium">适配器</th>
               <th className="px-5 py-3 font-medium">创建时间</th>
               <th className="px-5 py-3 font-medium">版本</th>
             </tr>
@@ -156,7 +156,7 @@ export default function AgentsPage() {
             {!loading && agents.length === 0 && (
               <tr>
                 <td colSpan={4} className="px-5 py-8 text-center text-slate-400">
-                  暂无 Agent，先在上方注册。
+                  暂无智能体，请先在上方注册。
                 </td>
               </tr>
             )}

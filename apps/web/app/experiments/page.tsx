@@ -15,6 +15,16 @@ const STATUS_STYLES: Record<string, string> = {
   cancelled: "bg-slate-200 text-slate-700",
 };
 
+const STATUS_LABELS: Record<string, string> = {
+  draft: "草稿",
+  queued: "排队中",
+  running: "运行中",
+  evaluating: "评估中",
+  completed: "已完成",
+  failed: "失败",
+  cancelled: "已取消",
+};
+
 function StatusBadge({ status }: { status: string }) {
   return (
     <span
@@ -22,7 +32,7 @@ function StatusBadge({ status }: { status: string }) {
         STATUS_STYLES[status] ?? "bg-slate-100 text-slate-600"
       }`}
     >
-      {status}
+      {STATUS_LABELS[status] ?? status}
     </span>
   );
 }
@@ -52,9 +62,9 @@ export default function ExperimentsPage() {
     <main className="max-w-6xl mx-auto px-6 py-10">
       <div className="flex items-center justify-between mb-6">
         <div>
-          <h1 className="text-2xl font-bold">Experiments</h1>
+          <h1 className="text-2xl font-bold">实验</h1>
           <p className="text-slate-500 text-sm">
-            故障注入实验列表。点击实验查看实时进度与 run 明细。
+            故障注入实验列表。点击实验查看实时进度与运行明细。
           </p>
         </div>
         <div className="flex items-center gap-2">
@@ -68,7 +78,7 @@ export default function ExperimentsPage() {
             href="/experiments/new"
             className="px-4 py-2 bg-brand-600 text-white rounded-lg text-sm font-medium hover:bg-brand-700"
           >
-            + New Experiment
+            + 创建实验
           </Link>
         </div>
       </div>
@@ -87,7 +97,7 @@ export default function ExperimentsPage() {
 
       {!loading && !error && items.length === 0 && (
         <div className="bg-white border rounded-xl p-12 text-center text-slate-500">
-          暂无实验。可通过 API 或 CLI 创建实验后在此查看。
+          暂无实验。点击“创建实验”开始。
         </div>
       )}
 
@@ -99,7 +109,7 @@ export default function ExperimentsPage() {
                 <th className="px-5 py-3 font-medium">名称</th>
                 <th className="px-5 py-3 font-medium">状态</th>
                 <th className="px-5 py-3 font-medium">重复次数</th>
-                <th className="px-5 py-3 font-medium">恢复运行</th>
+                <th className="px-5 py-3 font-medium">启用缓解</th>
                 <th className="px-5 py-3 font-medium">创建时间</th>
               </tr>
             </thead>

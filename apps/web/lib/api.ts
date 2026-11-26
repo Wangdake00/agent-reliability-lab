@@ -55,7 +55,7 @@ export async function agentlabFetch<T = unknown>(
     ...init,
   });
   if (!res.ok) {
-    throw new Error(`AgentLab API ${res.status}: ${await res.text()}`);
+    throw new Error(`AgentLab 接口请求失败（${res.status}）：${await res.text()}`);
   }
   return res.json() as Promise<T>;
 }

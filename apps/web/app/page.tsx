@@ -13,16 +13,16 @@ export default function HomePage() {
           </Link>
           <nav className="flex items-center gap-6 text-sm">
             <Link href="/experiments" className="hover:text-brand-600">
-              Experiments
+              实验
             </Link>
             <Link href="/suites" className="hover:text-brand-600">
-              Suites
+              测试集
             </Link>
             <Link href="/agents" className="hover:text-brand-600">
-              Agents
+              智能体
             </Link>
             <Link href="/reports" className="hover:text-brand-600">
-              Reports
+              报告
             </Link>
           </nav>
         </div>
@@ -30,12 +30,11 @@ export default function HomePage() {
 
       <section className="max-w-6xl mx-auto px-6 py-16 flex-1">
         <h1 className="text-5xl font-bold tracking-tight">
-          AI Agent <span className="text-brand-600">Reliability</span> in the Lab
+          智能体<span className="text-brand-600">可靠性</span>实验平台
         </h1>
         <p className="mt-6 text-lg text-slate-600 max-w-2xl">
-          AgentLab runs controlled fault-injection experiments against LangGraph agents.
-          Record responses, replay from checkpoints, and quantify how reliably your agent
-          handles model errors, tool failures, and missing context — across versions.
+          AgentLab 为 LangGraph 智能体运行可控的故障注入实验。记录响应、从检查点重放，
+          并量化智能体在不同版本中应对模型错误、工具故障和上下文缺失的可靠性。
         </p>
 
         <div className="mt-10 flex gap-4">
@@ -43,29 +42,29 @@ export default function HomePage() {
             href="/experiments"
             className="px-5 py-2.5 bg-brand-600 text-white rounded-lg hover:bg-brand-700 font-medium"
           >
-            Open Experiments
+            进入实验
           </Link>
           <Link
             href="https://github.com/"
             className="px-5 py-2.5 border rounded-lg hover:bg-white font-medium"
           >
-            View on GitHub
+            访问 GitHub
           </Link>
         </div>
 
         <div className="mt-16 grid md:grid-cols-3 gap-6">
           {[
             {
-              title: "Fault Injection",
-              body: "Model / Tool / Retrieval faults, targetable to node, tool, and call index.",
+              title: "故障注入",
+              body: "支持模型、工具和检索故障，可精确指定节点、工具与调用序号。",
             },
             {
-              title: "Controlled Replay",
-              body: "Response recording + LangGraph Checkpoint Replay/Fork for deterministic runs.",
+              title: "可控重放",
+              body: "通过响应录制与 LangGraph 检查点重放、分叉，实现确定性运行。",
             },
             {
-              title: "Version Regression",
-              body: "Compare baseline vs. candidate and gate reliability regressions in CI.",
+              title: "版本回归",
+              body: "对比基线与候选版本，在持续集成中拦截可靠性回归。",
             },
           ].map((f) => (
             <div
@@ -81,7 +80,7 @@ export default function HomePage() {
 
       <footer className="border-t bg-white">
         <div className="max-w-6xl mx-auto px-6 py-6 text-sm text-slate-500">
-          AgentLab © {new Date().getFullYear()} — Phase 0 / MVP in progress
+          AgentLab © {new Date().getFullYear()} — 智能体可靠性实验平台
         </div>
       </footer>
     </main>
