@@ -57,12 +57,20 @@ export default function ExperimentsPage() {
             故障注入实验列表。点击实验查看实时进度与 run 明细。
           </p>
         </div>
-        <button
-          onClick={() => void load()}
-          className="px-4 py-2 border rounded-lg hover:bg-white text-sm font-medium"
-        >
-          刷新
-        </button>
+        <div className="flex items-center gap-2">
+          <button
+            onClick={() => void load()}
+            className="px-4 py-2 border rounded-lg hover:bg-white text-sm font-medium"
+          >
+            刷新
+          </button>
+          <Link
+            href="/experiments/new"
+            className="px-4 py-2 bg-brand-600 text-white rounded-lg text-sm font-medium hover:bg-brand-700"
+          >
+            + New Experiment
+          </Link>
+        </div>
       </div>
 
       {loading && (

@@ -84,3 +84,246 @@ export async function submitExperiment(
   >(`/experiments/${experimentId}/submit?background=true`, { method: "POST" });
   return res.data;
 }
+
+export async function cancelExperiment(
+  experimentId: string
+): Promise<{ status: string }> {
+  const res = await agentlabFetch<ApiEnvelope<{ status: string }>>(
+    `/experiments/${experimentId}/cancel`,
+    { method: "POST" }
+  );
+  return res.data;
+}
+
+// ---------------------------------------------------------------------------
+// Agents
+// ---------------------------------------------------------------------------
+
+export interface AgentInfo {
+  id: string;
+  name: string;
+  adapter_type: string;
+  description?: string | null;
+  created_at?: string;
+}
+
+export interface AgentVersionInfo {
+  id: string;
+  agent_id: string;
+  version_tag: string;
+  git_commit?: string | null;
+  graph_config?: Record<string, unknown>;
+  created_at?: string;
+}
+
+export async function listAgents(): Promise<AgentInfo[]> {
+  const res = await agentlabFetch<ApiEnvelope<AgentInfo[]>>("/agents");
+  return res.data ?? [];
+}
+
+export async function createAgent(payload: {
+  name: string;
+  adapter_type?: string;
+  description?: string;
+}): Promise<AgentInfo> {
+  const res = await agentlabFetch<ApiEnvelope<AgentInfo>>("/agents", {
+    method: "POST",
+    body: JSON.stringify({ adapter_type: "langgraph", ...payload }),
+  });
+  return res.data;
+}
+
+export async function listAgentVersions(
+  agentId: string
+): Promise<AgentVersionInfo[]> {
+  const res = await agentlabFetch<ApiEnvelope<AgentVersionInfo[]>>(
+    `/agents/${agentId}/versions`
+  );
+  return res.data ?? [];
+}
+
+export async function createAgentVersion(
+  agentId: string,
+  payload: { version_tag: string; graph_config?: Record<string, unknown> }
+): Promise<AgentVersionInfo> {
+  const res = await agentlabFetch<ApiEnvelope<AgentVersionInfo>>(
+    `/agents/${agentId}/versions`,
+    { method: "POST", body: JSON.stringify({ graph_config: {}, ...payload }) }
+  );
+  return res.data;
+}
+
+// ---------------------------------------------------------------------------
+// Test suites & cases
+// ---------------------------------------------------------------------------
+
+export interface TestSuiteInfo {
+  id: string;
+  name: string;
+  version_tag?: string;
+  description?: string | null;
+  tags?: string[];
+  created_at?: string;
+}
+
+export interface TestCaseInfo {
+  id: string;
+  suite_id: string;
+  title: string;
+  input: Record<string, unknown>;
+  expected: Record<string, unknown>;
+  created_at?: string;
+}
+
+export interface TestSuiteDetail extends TestSuiteInfo {
+  cases: TestCaseInfo[];
+}
+
+export async function listSuites(): Promise<TestSuiteInfo[]> {
+  const res = await agentlabFetch<ApiEnvelope<TestSuiteInfo[]>>("/suites");
+  return res.data ?? [];
+}
+
+export async function createSuite(payload: {
+  name: string;
+  description?: string;
+}): Promise<TestSuiteInfo> {
+  const res = await agentlabFetch<ApiEnvelope<TestSuiteInfo>>("/suites", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+  return res.data;
+}
+
+export async function getSuite(suiteId: string): Promise<TestSuiteDetail> {
+  const res = await agentlabFetch<ApiEnvelope<TestSuiteDetail>>(
+    `/suites/${suiteId}`
+  );
+  return res.data;
+}
+
+export async function createCase(
+  suiteId: string,
+  payload: {
+    title: string;
+    input: Record<string, unknown>;
+    expected: Record<string, unknown>;
+  }
+): Promise<TestCaseInfo> {
+  const res = await agentlabFetch<ApiEnvelope<TestCaseInfo>>(
+    `/suites/${suiteId}/cases`,
+    { method: "POST", body: JSON.stringify(payload) }
+  );
+  return res.data;
+}
+
+// ---------------------------------------------------------------------------
+// Fault plans
+// ---------------------------------------------------------------------------
+
+export interface FaultPlanInfo {
+  id: string;
+  name: string;
+  version: number;
+  faults: Array<Record<string, unknown>>;
+  created_at?: string;
+}
+
+export async function listFaultPlans(): Promise<FaultPlanInfo[]> {
+  const res = await agentlabFetch<ApiEnvelope<FaultPlanInfo[]>>(
+    "/experiments/fault-plans"
+  );
+  return res.data ?? [];
+}
+
+// ---------------------------------------------------------------------------
+// Experiment creation & reports
+// ---------------------------------------------------------------------------
+
+export interface ExperimentCreatePayload {
+  name: string;
+  agent_id: string;
+  agent_version_id: string;
+  suite_id: string;
+  fault_plan_id?: string | null;
+  repeat_count?: number;
+  enable_mitigation?: boolean;
+  timeout_seconds?: number;
+  description?: string;
+  budget?: Record<string, unknown>;
+}
+
+export async function createExperiment(
+  payload: ExperimentCreatePayload
+): Promise<ExperimentSummary> {
+  const res = await agentlabFetch<ApiEnvelope<ExperimentSummary>>(
+    "/experiments",
+    { method: "POST", body: JSON.stringify(payload) }
+  );
+  return res.data;
+}
+
+export interface ExperimentReport {
+  experiment: ExperimentSummary;
+  total_runs: number;
+  status_breakdown: Record<string, number>;
+  metrics: Record<string, number>;
+  flaky_cases: string[];
+  per_case: Array<Record<string, unknown>>;
+  scoring: Record<string, number>;
+  runs: Array<Record<string, unknown>>;
+}
+
+export async function getExperimentReport(
+  experimentId: string
+): Promise<ExperimentReport> {
+  const res = await agentlabFetch<ApiEnvelope<ExperimentReport>>(
+    `/reports/experiment/${experimentId}`
+  );
+  return res.data;
+}
+
+export interface BaselineInfo {
+  id: string;
+  name?: string;
+  experiment_id?: string;
+  metrics?: Record<string, number>;
+  created_at?: string;
+}
+
+export async function captureBaseline(
+  experimentId: string
+): Promise<BaselineInfo> {
+  const res = await agentlabFetch<ApiEnvelope<BaselineInfo>>(
+    "/reports/baselines",
+    { method: "POST", body: JSON.stringify({ experiment_id: experimentId }) }
+  );
+  return res.data;
+}
+
+export interface RegressionReport {
+  id: string;
+  overall_status: string;
+  gate_passed: boolean;
+  gate_failures: string[];
+  pass_rate_delta?: number;
+  recovery_rate_delta?: number;
+  created_at?: string;
+}
+
+export async function compareRegression(
+  baselineId: string,
+  candidateExperimentId: string
+): Promise<RegressionReport> {
+  const res = await agentlabFetch<ApiEnvelope<RegressionReport>>(
+    "/reports/compare",
+    {
+      method: "POST",
+      body: JSON.stringify({
+        baseline_id: baselineId,
+        candidate_experiment_id: candidateExperimentId,
+      }),
+    }
+  );
+  return res.data;
+}

@@ -118,3 +118,39 @@ async def test_background_submit_returns_queued(client, monkeypatch, seeded) -> 
 
     detail = await client.get(f"/api/v1/experiments/{exp.id}")
     assert detail.json()["data"]["status"] == "queued"
+
+
+@pytest.mark.asyncio
+async def test_fault_plans_route_not_captured_by_id(client) -> None:
+    """回归测试：/experiments/fault-plans 不能被 /{experiment_id} 捕获。"""
+    resp = await client.get("/api/v1/experiments/fault-plans")
+    assert resp.status_code == 200, resp.text
+    assert isinstance(resp.json()["data"], list)
+
+
+@pytest.mark.asyncio
+async def test_cancel_draft_experiment(client, repos, seeded) -> None:
+    exp = seeded["experiment"]
+    resp = await client.post(f"/api/v1/experiments/{exp.id}/cancel")
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["data"]["status"] == "cancelled"
+
+    detail = await client.get(f"/api/v1/experiments/{exp.id}")
+    body = detail.json()["data"]
+    assert body["status"] == "cancelled"
+    assert body["metadata"]["cancel_requested"] is True
+
+
+@pytest.mark.asyncio
+async def test_cancel_terminal_experiment_rejected(client, repos, seeded) -> None:
+    exp = seeded["experiment"]
+    await repos.experiments.set_status(exp.id, ExperimentStatus.COMPLETED)
+    await repos.session.commit()
+
+    resp = await client.post(f"/api/v1/experiments/{exp.id}/cancel")
+    assert resp.status_code == 400
+
+
+# 注：worker 安全点取消的重型 E2E 在 examples/phase3/verify_engineering.py
+# 中验证（单事件循环）。ASGITransport 下后台任务会复用跨 loop 的全局
+# engine，不适合在 pytest 里做真实后台执行。

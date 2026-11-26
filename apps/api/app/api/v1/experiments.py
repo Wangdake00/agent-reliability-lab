@@ -114,6 +114,28 @@ async def create_experiment(
     return ok(data=_to_dict(obj), message="created")
 
 
+# ---------------------------------------------------------------------------
+# Fault plans — 固定路径必须先于 "/{experiment_id}" 注册，否则会被路径参数捕获
+# ---------------------------------------------------------------------------
+
+
+@router.get("/fault-plans")
+async def list_fault_plans(session: AsyncSession = Depends(get_session)) -> dict:
+    repos = Repositories(session)
+    items = await repos.fault_plans.list(limit=100)
+    return ok(data=[_to_dict(p) for p in items])
+
+
+@router.post("/fault-plans")
+async def create_fault_plan(
+    payload: FaultPlanCreate, session: AsyncSession = Depends(get_session)
+) -> dict:
+    repos = Repositories(session)
+    obj = await repos.fault_plans.create(**payload.model_dump())
+    await session.commit()
+    return ok(data=_to_dict(obj), message="created")
+
+
 @router.get("/{experiment_id}")
 async def get_experiment(experiment_id: str, session: AsyncSession = Depends(get_session)) -> dict:
     repos = Repositories(session)
@@ -241,6 +263,36 @@ async def submit_experiment(
     return ok(data=outcome, message="completed")
 
 
+@router.post("/{experiment_id}/cancel")
+async def cancel_experiment(
+    experiment_id: str, session: AsyncSession = Depends(get_session)
+) -> dict:
+    """Request cancellation — the worker stops at the next run boundary.
+
+    draft/queued/running 可取消；已进入终态的实验拒绝。标记
+    ``metadata.cancel_requested`` 后立刻把实验置为 cancelled，正在执行的
+    run 会在安全点（当前 run 结束）收尾，剩余 run 由 worker 统一置 cancelled。
+    """
+    repos = Repositories(session)
+    exp = await repos.experiments.get(experiment_id)
+    if exp is None:
+        raise BizException(BizCode.NOT_FOUND, f"experiment {experiment_id} not found", status_code=404)
+    if exp.status.value not in ("draft", "queued", "running"):
+        raise BizException(
+            BizCode.EXPERIMENT_INVALID_STATE,
+            f"cannot cancel experiment in state {exp.status.value}",
+            status_code=400,
+        )
+
+    await repos.experiments.update_metadata(experiment_id, cancel_requested=True)
+    await repos.experiments.set_status(experiment_id, ExperimentStatus.CANCELLED)
+    await session.commit()
+    return ok(
+        data={"experiment_id": experiment_id, "status": "cancelled"},
+        message="cancel requested",
+    )
+
+
 @router.get("/{experiment_id}/runs")
 async def list_experiment_runs(experiment_id: str, session: AsyncSession = Depends(get_session)) -> dict:
     repos = Repositories(session)
@@ -250,28 +302,6 @@ async def list_experiment_runs(experiment_id: str, session: AsyncSession = Depen
     runs = await repos.runs.list_by_experiment(experiment_id)
     breakdown = await repos.runs.aggregate_status(experiment_id)
     return ok(data={"runs": [_to_dict(r) for r in runs], "status_breakdown": breakdown})
-
-
-# ---------------------------------------------------------------------------
-# Fault plans (nested under experiments for discoverability)
-# ---------------------------------------------------------------------------
-
-
-@router.get("/fault-plans")
-async def list_fault_plans(session: AsyncSession = Depends(get_session)) -> dict:
-    repos = Repositories(session)
-    items = await repos.fault_plans.list(limit=100)
-    return ok(data=[_to_dict(p) for p in items])
-
-
-@router.post("/fault-plans")
-async def create_fault_plan(
-    payload: FaultPlanCreate, session: AsyncSession = Depends(get_session)
-) -> dict:
-    repos = Repositories(session)
-    obj = await repos.fault_plans.create(**payload.model_dump())
-    await session.commit()
-    return ok(data=_to_dict(obj), message="created")
 
 
 # ---------------------------------------------------------------------------

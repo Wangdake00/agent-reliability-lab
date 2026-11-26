@@ -661,8 +661,23 @@ async def _execute_experiment_async(experiment_id: str) -> dict[str, Any]:
 
         results: list[dict[str, Any]] = []
         error_count = 0
+        cancel_requested = False
 
         for index, run_orm in enumerate(persisted_runs):
+            # 安全点：每个 run 开始前重新读取实验状态，响应用户取消。
+            # 必须 refresh —— API 在另一个会话里写入 cancel_requested。
+            await sess.refresh(exp)
+            if (exp.metadata or {}).get("cancel_requested") or exp.status == ExperimentStatus.CANCELLED:
+                cancel_requested = True
+                for remaining in persisted_runs[index:]:
+                    await repos.runs.set_status(
+                        remaining.id,
+                        RunStatus.CANCELLED,
+                        error_message="cancelled by user",
+                    )
+                await sess.commit()
+                break
+
             decision = tracker.can_start()
             if not decision.allowed:
                 # 预算耗尽：剩余 run 不再执行，统一置为 cancelled
@@ -713,7 +728,9 @@ async def _execute_experiment_async(experiment_id: str) -> dict[str, Any]:
             )
 
         # --- 5. Finalize experiment ---
-        if budget_exceeded is not None:
+        if cancel_requested:
+            final_status = ExperimentStatus.CANCELLED
+        elif budget_exceeded is not None:
             final_status = ExperimentStatus.CANCELLED
             await repos.experiments.update_metadata(
                 exp.id,
@@ -742,6 +759,7 @@ async def _execute_experiment_async(experiment_id: str) -> dict[str, Any]:
             "status_breakdown": status_breakdown,
             "budget": tracker.snapshot(),
             "budget_exceeded": budget_exceeded,
+            "cancelled": cancel_requested,
             "metrics": report.metrics.to_dict(),
             "flaky_cases": report.flaky_cases,
             "per_case": report.per_case,

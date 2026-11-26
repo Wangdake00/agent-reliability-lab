@@ -7,6 +7,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import {
   API_BASE,
   ProgressSnapshot,
+  cancelExperiment,
   getExperimentProgress,
   submitExperiment,
 } from "../../../lib/api";
@@ -126,9 +127,23 @@ export default function ExperimentDetailPage() {
     }
   };
 
+  const cancel = async () => {
+    if (!experimentId) return;
+    setNotice(null);
+    setError(null);
+    try {
+      await cancelExperiment(experimentId);
+      setNotice("已请求取消，Worker 将在当前 run 结束后停止。");
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    }
+  };
+
   const counts = snapshot?.status_counts ?? {};
   const submittable =
     snapshot && ["draft", "queued"].includes(snapshot.status) && !snapshot.terminal;
+  const cancellable =
+    snapshot && ["draft", "queued", "running"].includes(snapshot.status);
 
   return (
     <main className="max-w-6xl mx-auto px-6 py-10">
@@ -159,6 +174,13 @@ export default function ExperimentDetailPage() {
               className="px-4 py-2 bg-brand-600 text-white rounded-lg text-sm font-medium hover:bg-brand-700 disabled:bg-slate-300 disabled:cursor-not-allowed"
             >
               提交执行
+            </button>
+            <button
+              onClick={() => void cancel()}
+              disabled={!cancellable}
+              className="px-4 py-2 border border-red-300 text-red-600 rounded-lg text-sm font-medium hover:bg-red-50 disabled:border-slate-200 disabled:text-slate-300 disabled:cursor-not-allowed"
+            >
+              取消实验
             </button>
           </div>
         </div>

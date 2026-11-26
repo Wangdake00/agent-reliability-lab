@@ -223,6 +223,8 @@ async def _seed():
         await sess.commit()
         return {
             "agent_id": agent.id,
+            "version_id": baseline_version.id,
+            "suite_id": suite.id,
             "baseline_id": baseline.id,
             "candidate_id": candidate.id,
             "retrieval_id": retrieval_exp.id,
@@ -326,6 +328,72 @@ async def _assert_fork(repos, experiment_id: str) -> dict:
     }
 
 
+async def _assert_cancellation(
+    repos, agent_id: str, version_id: str, suite_id: str
+) -> dict:
+    """用户主动取消：worker 必须在 run 边界停止，剩余 run 置 cancelled。
+
+    用 1.5s 工具超时故障制造执行窗口：repeat_count=2 → 4 个 run
+    （2 CLEAN + 2 FAULTED）。在 FAULTED delay 期间取消，最后一个 run
+    不应继续执行。全程同一事件循环，与生产 uvicorn 行为一致。
+    """
+    from agentlab.enums import ExperimentStatus, RunStatus
+
+    from apps.worker.agentlab_worker.tasks.experiment import _execute_experiment_async
+
+    plan = await repos.fault_plans.create(
+        name="cancel-e2e-timeout",
+        version=1,
+        faults=[
+            {
+                "layer": "tool",
+                "type": "timeout",
+                "target": {
+                    "node": "research",
+                    "tool": "search_pois",
+                    "call_index": 0,
+                },
+                "delay_ms": 1500,
+                "times": 1,
+            }
+        ],
+    )
+    exp = await repos.experiments.create(
+        name="phase3-cancel-e2e",
+        agent_id=agent_id,
+        agent_version_id=version_id,
+        suite_id=suite_id,
+        fault_plan_id=plan.id,
+        repeat_count=2,
+        enable_mitigation=False,
+        timeout_seconds=30,
+        metadata={"budget": {"max_runs": 100}},
+    )
+    # commit 会 expire ORM 属性（全局 factory 默认 expire_on_commit=True），
+    # 先缓存 id，避免后续访问触发隐式 lazy load
+    exp_id = exp.id
+    await repos.session.commit()
+
+    task = asyncio.create_task(_execute_experiment_async(exp_id))
+    await asyncio.sleep(0.4)  # CLEAN 完成，FAULTED 正在 delay
+
+    await repos.experiments.update_metadata(exp_id, cancel_requested=True)
+    await repos.experiments.set_status(exp_id, ExperimentStatus.CANCELLED)
+    await repos.session.commit()
+
+    outcome = await asyncio.wait_for(task, timeout=30)
+    assert outcome["cancelled"] is True, outcome
+    assert outcome["status"] == "cancelled", outcome
+
+    repos.session.expire_all()
+    runs = await repos.runs.list_by_experiment(exp_id)
+    cancelled = [r for r in runs if RunStatus(r.status) == RunStatus.CANCELLED]
+    # suite 共 4 个用例：4 cases × 2 kinds × 2 trials = 16 run
+    assert len(runs) == 16, len(runs)
+    assert len(cancelled) >= 1, len(cancelled)
+    return {"total_runs": len(runs), "cancelled_runs": len(cancelled)}
+
+
 async def main() -> None:
     from agentlab.db.repositories import Repositories
     from agentlab.scoring.reporting import (
@@ -376,6 +444,12 @@ async def main() -> None:
         # 5) Fork 不修改源线程
         fork_info = await _assert_fork(repos, ids["nofault_id"])
         print(f"[OK] Fork 不修改源线程：{fork_info}")
+
+        # 6) 用户主动取消 → worker 安全点停止
+        cancel_info = await _assert_cancellation(
+            repos, ids["agent_id"], ids["version_id"], ids["suite_id"]
+        )
+        print(f"[OK] 实验取消：worker 在 run 边界停止，{cancel_info}")
 
         # 6) 基线 → 候选回归门禁
         baseline = await capture_baseline(repos, ids["baseline_id"])
