@@ -31,8 +31,10 @@ from __future__ import annotations
 
 import hashlib
 import json
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field
 from typing import Any, Literal
+
+import orjson
 
 
 @dataclass
@@ -87,6 +89,55 @@ class RecordingStore:
 
     def clear(self, experiment_id: str) -> None:
         self._store.pop(experiment_id, None)
+
+
+class RedisRecordingStore:
+    """Redis-backed response store shared across tasks and worker processes."""
+
+    def __init__(
+        self,
+        redis_url: str | None = None,
+        *,
+        client: Any | None = None,
+        ttl_seconds: int = 86400,
+    ) -> None:
+        if client is None:
+            if not redis_url:
+                raise ValueError("redis_url is required when no Redis client is supplied")
+            from redis import Redis
+
+            client = Redis.from_url(
+                redis_url,
+                socket_connect_timeout=2.0,
+                socket_timeout=2.0,
+            )
+        if ttl_seconds < 0:
+            raise ValueError("ttl_seconds must be non-negative")
+        self._client = client
+        self._ttl_seconds = ttl_seconds
+
+    @staticmethod
+    def _redis_key(experiment_id: str) -> str:
+        return f"agentlab:recording:{experiment_id}"
+
+    def record(self, experiment_id: str, response: RecordedResponse) -> None:
+        """Save or overwrite a response and refresh the experiment TTL."""
+        redis_key = self._redis_key(experiment_id)
+        # HSET + EXPIRE must both succeed before the caller treats the response as recorded.
+        pipeline = self._client.pipeline(transaction=True)
+        pipeline.hset(redis_key, response.key, orjson.dumps(asdict(response)))
+        if self._ttl_seconds > 0:
+            pipeline.expire(redis_key, self._ttl_seconds)
+        pipeline.execute()
+
+    def lookup(self, experiment_id: str, key: str) -> RecordedResponse | None:
+        raw = self._client.hget(self._redis_key(experiment_id), key)
+        if raw is None:
+            return None
+        return RecordedResponse(**orjson.loads(raw))
+
+    def clear(self, experiment_id: str) -> None:
+        self._client.delete(self._redis_key(experiment_id))
 
 
 # ---------------------------------------------------------------------------

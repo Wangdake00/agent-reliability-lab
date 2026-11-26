@@ -70,8 +70,11 @@ class LangGraphAdapter(AgentAdapter):
             cfg["fault_hook"] = LangGraphFaultHook.for_run(
                 run, plan, tool_policy=tool_policy
             )
-        # Pass-through injection for controlled replay / recording / recovery.
-        for key in ("recording", "policy", "recovery", "tool_policy"):
+        # Pass-through identity and controlled replay / recording / recovery hooks.
+        for key in (
+            "experiment_id", "case_id", "agent_id", "agent_version_id",
+            "recording", "policy", "recovery", "tool_policy",
+        ):
             if context.get(key) is not None:
                 cfg[key] = context[key]
         return cfg

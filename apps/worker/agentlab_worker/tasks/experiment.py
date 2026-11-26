@@ -26,28 +26,20 @@ log = structlog.get_logger(__name__)
 
 
 # ---------------------------------------------------------------------------
-# Lazy executor (graph loaded once per worker process)
-# ---------------------------------------------------------------------------
-
-_EXECUTOR_READY = False
-_DEMO_GRAPH = None
-
-
-def _ensure_executor() -> None:
-    global _EXECUTOR_READY, _DEMO_GRAPH
-    if _EXECUTOR_READY:
-        return
-    from examples.phase0.demo_agent import build_graph
-    from langgraph.checkpoint.memory import MemorySaver
-
-    _DEMO_GRAPH = build_graph(MemorySaver())
-    _EXECUTOR_READY = True
-    log.info("executor.ready", graph="demo_agent")
-
-
-# ---------------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------------
+
+
+def _create_recording_store() -> Any:
+    """Create the shared response store used by every worker entry-point."""
+    from agentlab.config import get_settings
+    from agentlab.recording.response_store import RedisRecordingStore
+
+    settings = get_settings()
+    return RedisRecordingStore(
+        settings.redis_url,
+        ttl_seconds=settings.recording_ttl_seconds,
+    )
 
 
 def _orm_to_model(model_cls: Any, orm: Any) -> Any:
@@ -292,14 +284,16 @@ async def _execute_one_run(
     experiment_id: str,
     tool_policy: Any | None = None,
 ) -> dict[str, Any]:
-    from agentlab_adapters.langgraph import LangGraphAdapter
     from agentlab.enums import RunKind, RunStatus
     from agentlab.models.domain import FaultPlan as DomainFaultPlan
     from agentlab.models.domain import TestCase as DomainTestCase
     from agentlab.observability import get_tracer
     from agentlab.recording.replay_policy import ReplayPolicy
+    from agentlab_adapters.langgraph import LangGraphAdapter
 
-    _ensure_executor()
+    from apps.worker.agentlab_worker.executor import get_or_build_graph
+
+    graph = get_or_build_graph(agent_version_orm.id, agent_version_orm.graph_config)
 
     domain_case = _orm_to_model(DomainTestCase, case_orm)
     run_kind = RunKind(run_orm.run_kind)
@@ -333,7 +327,7 @@ async def _execute_one_run(
         plan_dict = None
     fault_points = _extract_fault_points(plan_dict)
 
-    adapter = LangGraphAdapter(_DEMO_GRAPH)
+    adapter = LangGraphAdapter(graph)
 
     context: dict[str, Any] = {
         "experiment_id": experiment_id,
@@ -454,11 +448,13 @@ async def _execute_fork_run_async(
     """
     from uuid import uuid4
 
-    from apps.api.app.db.session import get_session_factory
     from agentlab.db.repositories import Repositories
     from agentlab.enums import RunKind, RunStatus
     from agentlab.models.domain import FaultPlan as DomainFaultPlan
     from agentlab_adapters.langgraph import LangGraphAdapter
+
+    from apps.api.app.db.session import get_session_factory
+    from apps.worker.agentlab_worker.executor import get_or_build_graph
 
     factory = get_session_factory()
     async with factory() as sess:
@@ -471,6 +467,9 @@ async def _execute_fork_run_async(
         if case is None:
             raise ValueError(f"case {source.case_id} not found")
         exp = await repos.experiments.get(source.experiment_id)
+        version = await repos.versions.get(source.agent_version_id)
+        if version is None:
+            raise ValueError(f"AgentVersion {source.agent_version_id} not found")
 
         cp = checkpoint_id or source.checkpoint_id
         if not cp:
@@ -506,8 +505,6 @@ async def _execute_fork_run_async(
                 faults=fault_plan_orm.faults,
             )
 
-        _ensure_executor()
-        adapter = LangGraphAdapter(_DEMO_GRAPH)
         context: dict[str, Any] = {
             "experiment_id": source.experiment_id,
             "case_id": source.case_id,
@@ -524,6 +521,8 @@ async def _execute_fork_run_async(
             context["tool_policy"] = tool_policy
 
         try:
+            graph = get_or_build_graph(version.id, version.graph_config)
+            adapter = LangGraphAdapter(graph)
             result = await adapter.fork(cp, state_patch or {}, context=context)
         except Exception as e:
             await repos.runs.update_metadata(
@@ -590,7 +589,6 @@ async def _execute_experiment_async(experiment_id: str) -> dict[str, Any]:
     from agentlab.config import get_settings
     from agentlab.db.repositories import Repositories
     from agentlab.enums import ExperimentStatus, RunKind, RunStatus
-    from agentlab.recording.response_store import RecordingStore
     from agentlab.security.budget import Budget, BudgetTracker
 
     factory = get_session_factory()
@@ -644,7 +642,9 @@ async def _execute_experiment_async(experiment_id: str) -> dict[str, Any]:
 
         # --- 3. Mark RUNNING + flush so rows are visible ---
         await repos.experiments.set_status(exp.id, ExperimentStatus.RUNNING)
-        recording_store = RecordingStore()
+        recording_store = _create_recording_store()
+        # A retry must warm a fresh cache instead of mixing partial recordings.
+        recording_store.clear(exp.id)
         await sess.commit()
 
         # --- 4. Execute (CLEAN first → warms recording for FAULTED/MITIGATED) ---
@@ -793,8 +793,7 @@ def run_run(self, run_id: str) -> dict[str, Any]:
     """Execute a single run standalone (kept for future fan-out patterns)."""
     from apps.api.app.db.session import get_session_factory
     from agentlab.db.repositories import Repositories
-    from agentlab.enums import RunKind
-    from agentlab.recording.response_store import RecordingStore
+    from agentlab.enums import RunKind, RunStatus
 
     async def _go() -> dict[str, Any]:
         factory = get_session_factory()
@@ -810,12 +809,19 @@ def run_run(self, run_id: str) -> dict[str, Any]:
                 exp = await repos.experiments.get(run.experiment_id)
                 if exp and exp.fault_plan_id:
                     fault_plan = await repos.fault_plans.get(exp.fault_plan_id)
-            store = RecordingStore()
-            return await _execute_one_run(
-                repositories=repos, run_orm=run, case_orm=case,
-                agent_version_orm=version, fault_plan_orm=fault_plan,
-                recording_store=store, experiment_id=run.experiment_id,
-            )
+            store = _create_recording_store()
+            try:
+                return await _execute_one_run(
+                    repositories=repos, run_orm=run, case_orm=case,
+                    agent_version_orm=version, fault_plan_orm=fault_plan,
+                    recording_store=store, experiment_id=run.experiment_id,
+                )
+            except Exception as e:
+                await repos.runs.set_status(
+                    run.id, RunStatus.FAILED, error_message=str(e)
+                )
+                await sess.commit()
+                raise
 
     log.info("run_run.started", run_id=run_id, task_id=self.request.id)
     return asyncio.run(_go())

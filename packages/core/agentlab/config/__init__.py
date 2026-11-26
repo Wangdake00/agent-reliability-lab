@@ -31,6 +31,7 @@ class Settings(BaseSettings):
 
     # Redis
     redis_url: str = "redis://localhost:6379/0"
+    recording_ttl_seconds: int = Field(default=86400, ge=0)
 
     # Celery
     celery_broker_url: str = "redis://localhost:6379/1"

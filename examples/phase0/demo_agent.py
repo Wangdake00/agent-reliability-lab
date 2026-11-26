@@ -82,13 +82,16 @@ def _trace_entry(node: str, tool: str, args: dict[str, Any], call_index: int) ->
 def _record_response(
     store: RecordingStore, node: str, tool: str, args: dict[str, Any],
     call_index: int, result: Any, *, target_kind: str = "tool",
+    experiment_id: str = EXPERIMENT_ID,
+    agent_version_id: str = AGENT_VERSION_ID,
+    case_id: str = CASE_ID,
 ) -> None:
     key = build_response_key(
-        agent_version_id=AGENT_VERSION_ID, case_id=CASE_ID, node=node,
+        agent_version_id=agent_version_id, case_id=case_id, node=node,
         target_kind=target_kind, target_name=tool, call_args=args, call_index=call_index,
     )
     store.record(
-        EXPERIMENT_ID,
+        experiment_id,
         RecordedResponse(
             key=key, target=f"{target_kind}:{tool}", node=node, call_index=call_index,
             call_args_hash=hash_args(args), response_json=json.dumps(result),
@@ -137,6 +140,9 @@ async def invoke_tool(
     policy: ReplayPolicy | None = None,
     recording: RecordingStore | None = None,
     recovery: bool = False,
+    experiment_id: str = EXPERIMENT_ID,
+    agent_version_id: str = AGENT_VERSION_ID,
+    case_id: str = CASE_ID,
 ) -> tuple[Any, dict[str, Any]]:
     """Call a tool under the cache -> fault -> live policy.
 
@@ -155,7 +161,7 @@ async def invoke_tool(
     # 2. Controlled replay (FAULTED / MITIGATED runs): policy decides the source.
     if policy is not None:
         key = build_response_key(
-            agent_version_id=AGENT_VERSION_ID, case_id=CASE_ID, node=node,
+            agent_version_id=agent_version_id, case_id=case_id, node=node,
             target_kind="tool", target_name=tool, call_args=args, call_index=call_index,
         )
         decision = policy.decide(
@@ -198,7 +204,11 @@ async def invoke_tool(
     # 3. CLEAN run: live call + record for later replay.
     result = search_pois(args["query"])
     if recording is not None:
-        _record_response(recording, node, tool, args, call_index, result)
+        _record_response(
+            recording, node, tool, args, call_index, result,
+            experiment_id=experiment_id, agent_version_id=agent_version_id,
+            case_id=case_id,
+        )
     return result, entry
 
 
@@ -220,6 +230,9 @@ async def invoke_retrieval(
     policy: ReplayPolicy | None = None,
     recording: RecordingStore | None = None,
     recovery: bool = False,
+    experiment_id: str = EXPERIMENT_ID,
+    agent_version_id: str = AGENT_VERSION_ID,
+    case_id: str = CASE_ID,
 ) -> tuple[list[str], dict[str, Any]]:
     """Call the retrieval layer under the same cache → fault → live policy."""
     entry: dict[str, Any] = {
@@ -235,7 +248,7 @@ async def invoke_retrieval(
     call_args = {"query": query}
     if policy is not None:
         key = build_response_key(
-            agent_version_id=AGENT_VERSION_ID, case_id=CASE_ID, node=node,
+            agent_version_id=agent_version_id, case_id=case_id, node=node,
             target_kind="retrieval", target_name=index,
             call_args=call_args, call_index=call_index,
         )
@@ -275,7 +288,8 @@ async def invoke_retrieval(
     if recording is not None:
         _record_response(
             recording, node, index, call_args, call_index, docs,
-            target_kind="retrieval",
+            target_kind="retrieval", experiment_id=experiment_id,
+            agent_version_id=agent_version_id, case_id=case_id,
         )
     return docs, entry
 
@@ -302,6 +316,9 @@ async def research(state: TravelState, config: Any) -> dict[str, Any]:
         node="research", index="poi_index", query=state["query"], call_index=0,
         hook=cfg.get("fault_hook"), policy=cfg.get("policy"),
         recording=cfg.get("recording"), recovery=bool(cfg.get("recovery")),
+        experiment_id=cfg.get("experiment_id", EXPERIMENT_ID),
+        agent_version_id=cfg.get("agent_version_id", AGENT_VERSION_ID),
+        case_id=cfg.get("case_id", CASE_ID),
     )
     trace.append(retrieval_entry)
 
@@ -314,6 +331,9 @@ async def research(state: TravelState, config: Any) -> dict[str, Any]:
             node="research", tool="search_pois", args=args, call_index=ci,
             hook=cfg.get("fault_hook"), policy=cfg.get("policy"),
             recording=cfg.get("recording"), recovery=bool(cfg.get("recovery")),
+            experiment_id=cfg.get("experiment_id", EXPERIMENT_ID),
+            agent_version_id=cfg.get("agent_version_id", AGENT_VERSION_ID),
+            case_id=cfg.get("case_id", CASE_ID),
         )
         pois.extend(result)
         trace.append(entry)

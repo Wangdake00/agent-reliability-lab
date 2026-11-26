@@ -24,6 +24,7 @@ async def main() -> None:
     from agentlab.enums import AgentAdapterType, RunStatus
 
     from apps.api.app.db.session import get_session_factory
+    from apps.worker.agentlab_worker.executor import get_or_build_graph
     from apps.worker.agentlab_worker.tasks import experiment as worker
 
     factory = get_session_factory()
@@ -62,8 +63,7 @@ async def main() -> None:
         print(f"[1] source run={source.id[:12]}... thread={source_thread[:16]}...")
 
     # --- 2. Find a mid-graph checkpoint (after research, before summarizer) ---
-    worker._ensure_executor()
-    graph = worker._DEMO_GRAPH
+    graph = get_or_build_graph(version.id, version.graph_config)
     mid_cp = None
     async for snap in graph.aget_state_history({"configurable": {"thread_id": source_thread}}):
         values = snap.values or {}
