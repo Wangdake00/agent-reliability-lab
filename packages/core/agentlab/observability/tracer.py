@@ -100,6 +100,28 @@ class AgentLabTracer:
             log.warning("langfuse start_run_trace failed", error=str(exc))
             return None
 
+    def record_scores(
+        self,
+        trace: Any,
+        scores: list[dict[str, Any]],
+        *,
+        trace_id: str | None = None,
+    ) -> None:
+        """Attach deterministic scores to the run's trace (best-effort)."""
+        if not self._client or trace is None:
+            return
+        for score in scores:
+            try:
+                self._client.score(
+                    trace_id=trace_id or getattr(trace, "id", None),
+                    name=score.get("metric", "score"),
+                    value=1.0 if score.get("passed") else 0.0,
+                    comment=score.get("reason"),
+                )
+            except Exception as exc:  # noqa: BLE001 - tracing must never break runs
+                log.warning("langfuse record_score failed", error=str(exc))
+                return
+
     # ------------------------------------------------------------------
     # Span (node / tool / model)
     # ------------------------------------------------------------------

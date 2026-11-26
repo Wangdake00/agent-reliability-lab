@@ -85,6 +85,7 @@ class CallContext:
     node: str | None = None
     tool: str | None = None
     model: str | None = None
+    index: str | None = None
     thread_id: str | None = None
     call_index: int = 0
 
@@ -105,6 +106,9 @@ def _target_matches(spec: FaultSpec, ctx: CallContext) -> bool:
             return False
     elif spec.layer == FaultLayer.MODEL:
         if target.model is not None and ctx.model != target.model:
+            return False
+    elif spec.layer == FaultLayer.RETRIEVAL:
+        if target.index is not None and ctx.index != target.index:
             return False
 
     if target.thread_id is not None and ctx.thread_id != target.thread_id:
@@ -313,6 +317,39 @@ class FaultInjectionEngine:
                 return InjectedFault(
                     fault=spec,
                     error=ValueError(spec.error_message or "Tool returned malformed fields"),
+                )
+
+        # --- Retrieval layer (Phase 2) ---
+        # All four retrieval faults are surfaced through ``invalid_output`` /
+        # ``empty_result`` so callers handle them like any other degraded result.
+        if spec.layer == FaultLayer.RETRIEVAL:
+            schema = spec.invalid_output_schema or {}
+            if ft == FaultType.RETRIEVAL_EMPTY:
+                return InjectedFault(fault=spec, empty_result=True)
+            if ft == FaultType.RETRIEVAL_WRONG:
+                return InjectedFault(
+                    fault=spec,
+                    invalid_output={
+                        "retrieval": "wrong",
+                        "documents": schema.get("documents", ["wrong-doc-1", "wrong-doc-2"]),
+                    },
+                )
+            if ft == FaultType.RETRIEVAL_DUPLICATE:
+                return InjectedFault(
+                    fault=spec,
+                    invalid_output={
+                        "retrieval": "duplicate",
+                        "documents": schema.get("documents", ["dup-doc"] * 3),
+                    },
+                )
+            if ft == FaultType.RETRIEVAL_STALE:
+                return InjectedFault(
+                    fault=spec,
+                    invalid_output={
+                        "retrieval": "stale",
+                        "documents": schema.get("documents", ["stale-doc"]),
+                        "stale": True,
+                    },
                 )
 
         # Fallback

@@ -132,6 +132,63 @@ async def _emit_trace_events(repositories: Any, run_id: str, final_state: dict[s
             payload={"args": entry.get("args", {})},
         )
 
+    # Fault hits / recovery actions → auditable fault trail
+    for entry in trace:
+        fault = entry.get("fault")
+        if not fault:
+            continue
+        await repositories.run_events.log(
+            run_id,
+            "fault_hit",
+            node_name=entry.get("node"),
+            tool_name=entry.get("tool"),
+            call_index=entry.get("call_index"),
+            fault_id=fault.get("id"),
+            payload={
+                **fault,
+                "recovered": bool(entry.get("recovered")),
+                "recovery_action": entry.get("recovery_action"),
+                "attempts": entry.get("attempts", 1),
+            },
+        )
+
+
+def _summarize_faults(final_state: dict[str, Any]) -> dict[str, Any] | None:
+    """Derive fault-injection / recovery facts from the graph trace.
+
+    Returns ``None`` when the run was never faulted (CLEAN runs or a fault
+    plan that missed).  The shape feeds both the ``runs.trajectory_summary``
+    JSON and the deterministic scorer's recovery check.
+    """
+    trace = (final_state or {}).get("trace", []) or []
+    faults = [
+        e["fault"] for e in trace
+        if isinstance(e, dict) and e.get("fault")
+    ]
+    if not faults:
+        return None
+
+    actions = [
+        e.get("recovery_action") for e in trace
+        if isinstance(e, dict) and e.get("recovery_action")
+    ]
+    # 会污染下游结果的故障类型（空结果 / 错误字段 / 检索错误）
+    degraded_types = {
+        "empty_result", "bad_fields", "http_error",
+        "empty", "wrong", "duplicate", "stale",
+    }
+    has_degraded = any(f.get("type") in degraded_types for f in faults)
+    # 有降级故障但没有恢复动作 → 错误结论 / 错误调用，视为传播
+    propagated = has_degraded and not actions
+    return {
+        "faults_injected": len(faults),
+        "fault_ids": sorted({f.get("id") for f in faults if f.get("id")}),
+        "fault_types": sorted({f.get("type") for f in faults if f.get("type")}),
+        "recovered": not propagated,
+        "propagated": propagated,
+        "recovery_actions": actions,
+    }
+
 
 async def _score_and_persist(
     *, repositories: Any, run_orm: Any, case_orm: Any
@@ -189,6 +246,7 @@ async def _execute_one_run(
     from agentlab.enums import RunKind, RunStatus
     from agentlab.models.domain import FaultPlan as DomainFaultPlan
     from agentlab.models.domain import TestCase as DomainTestCase
+    from agentlab.observability import get_tracer
     from agentlab.recording.replay_policy import ReplayPolicy
 
     _ensure_executor()
@@ -197,6 +255,20 @@ async def _execute_one_run(
     run_kind = RunKind(run_orm.run_kind)
 
     await repositories.runs.set_status(run_orm.id, RunStatus.RUNNING)
+
+    # Langfuse 关联（可选项；未配置时 no-op，不影响实验）
+    tracer = get_tracer()
+    run_trace = tracer.start_run_trace(
+        run_id=run_orm.id,
+        run_kind=run_kind.value,
+        case_id=case_orm.id,
+        experiment_id=experiment_id,
+    )
+    await repositories.runs.update_metadata(
+        run_orm.id,
+        langfuse_trace_id=run_orm.id,
+        langfuse_enabled=run_trace is not None,
+    )
 
     # ORM stores `version` + `faults` separately; domain.FaultPlan needs both as Pydantic
     domain_plan: DomainFaultPlan | None = None
@@ -234,15 +306,39 @@ async def _execute_one_run(
                 experiment_id=experiment_id,
                 fault_points=fault_points,
             )
+        # MITIGATED 开启真实恢复策略（重试 / 降级），FAULTED 保持故障传播
+        context["recovery"] = run_kind == RunKind.MITIGATED
 
-    result = await adapter.run(domain_case, context=context)
+    try:
+        result = await adapter.run(domain_case, context=context)
+    except Exception as e:
+        # 故障运行失败 → 记录为故障传播，供恢复率 / 传播率统计
+        if run_kind != RunKind.CLEAN and domain_plan is not None:
+            await repositories.runs.update_metadata(
+                run_orm.id,
+                fault_injection={
+                    "faults_injected": None,
+                    "recovered": False,
+                    "propagated": True,
+                    "error": str(e),
+                },
+            )
+            await repositories.run_events.log(
+                run_orm.id,
+                "exception",
+                payload={"stage": "adapter.run", "error": str(e)},
+            )
+        raise
 
     trajectory = result.get("trajectory", [])
     final_state = result.get("final_state", {}) or {}
-    trajectory_summary = {
+    trajectory_summary: dict[str, Any] = {
         "num_checkpoints": len(trajectory),
         "final_state_trace": list(final_state.get("trace", [])),
     }
+    fault_summary = _summarize_faults(final_state)
+    if fault_summary is not None:
+        trajectory_summary["fault_injection"] = fault_summary
 
     # 1. Materialize the trace as events (feeds the scoring checks)
     await _emit_trace_events(repositories, run_orm.id, final_state)
@@ -269,6 +365,10 @@ async def _execute_one_run(
         repositories=repositories, run_orm=run_orm, case_orm=case_orm
     )
 
+    # 4. Best-effort trace score association
+    tracer.record_scores(run_trace, score_summary["scores"], trace_id=run_orm.id)
+    tracer.flush()
+
     return {
         "run_id": run_orm.id,
         "run_kind": run_kind.value,
@@ -276,6 +376,145 @@ async def _execute_one_run(
         "checkpoints": len(trajectory),
         "score": score_summary,
     }
+
+
+# ---------------------------------------------------------------------------
+# Checkpoint fork (Phase 2)
+# ---------------------------------------------------------------------------
+
+
+async def _execute_fork_run_async(
+    *,
+    source_run_id: str,
+    checkpoint_id: str | None = None,
+    state_patch: dict[str, Any] | None = None,
+    fork_thread_id: str | None = None,
+) -> dict[str, Any]:
+    """Branch a new run off an existing run's checkpoint.
+
+    The source thread is never mutated (verified in phase 0).  The forked run
+    is persisted as a sibling run of the source experiment so its scores and
+    metrics roll up with the rest of the experiment.
+    """
+    from uuid import uuid4
+
+    from apps.api.app.db.session import get_session_factory
+    from agentlab.db.repositories import Repositories
+    from agentlab.enums import RunKind, RunStatus
+    from agentlab.models.domain import FaultPlan as DomainFaultPlan
+    from agentlab_adapters.langgraph import LangGraphAdapter
+
+    factory = get_session_factory()
+    async with factory() as sess:
+        repos = Repositories(sess)
+
+        source = await repos.runs.get(source_run_id)
+        if source is None:
+            raise ValueError(f"source run {source_run_id} not found")
+        case = await repos.cases.get(source.case_id)
+        if case is None:
+            raise ValueError(f"case {source.case_id} not found")
+        exp = await repos.experiments.get(source.experiment_id)
+
+        cp = checkpoint_id or source.checkpoint_id
+        if not cp:
+            raise ValueError("source run has no checkpoint_id to fork from")
+
+        run_kind = RunKind(source.run_kind)
+        fork_run = await repos.runs.create_run(
+            experiment_id=source.experiment_id,
+            case_id=source.case_id,
+            run_kind=run_kind,
+            trial_no=(source.trial_no or 0) + 1,
+            agent_id=source.agent_id,
+            agent_version_id=source.agent_version_id,
+            dedup_key=f"fork_{source.id}_{uuid4().hex[:8]}",
+            metadata={
+                "forked_from_run_id": source.id,
+                "fork_checkpoint_id": cp,
+                "state_patch": state_patch or {},
+            },
+        )
+        await sess.commit()
+        await repos.runs.set_status(fork_run.id, RunStatus.RUNNING)
+        await sess.commit()
+
+        fault_plan_orm = None
+        if exp is not None and exp.fault_plan_id:
+            fault_plan_orm = await repos.fault_plans.get(exp.fault_plan_id)
+        domain_plan = None
+        if fault_plan_orm is not None:
+            domain_plan = DomainFaultPlan(
+                name=fault_plan_orm.name or "fork-fault-plan",
+                version=fault_plan_orm.version,
+                faults=fault_plan_orm.faults,
+            )
+
+        _ensure_executor()
+        adapter = LangGraphAdapter(_DEMO_GRAPH)
+        context: dict[str, Any] = {
+            "experiment_id": source.experiment_id,
+            "case_id": source.case_id,
+            "agent_id": source.agent_id,
+            "agent_version_id": source.agent_version_id,
+            "run_kind": run_kind.value,
+            "fork_thread_id": fork_thread_id or f"fork-{uuid4().hex[:8]}",
+            "recovery": run_kind == RunKind.MITIGATED,
+        }
+        if domain_plan is not None:
+            context["fault_plan"] = domain_plan
+
+        try:
+            result = await adapter.fork(cp, state_patch or {}, context=context)
+        except Exception as e:
+            await repos.runs.update_metadata(
+                fork_run.id,
+                fault_injection={"recovered": False, "propagated": True, "error": str(e)},
+            )
+            await repos.runs.set_status(fork_run.id, RunStatus.FAILED, error_message=str(e))
+            await sess.commit()
+            raise
+
+        final_state = result.get("final_state", {}) or {}
+        trajectory = await adapter.get_trajectory(result["run_id"])
+        summary: dict[str, Any] = {
+            "num_checkpoints": len(trajectory),
+            "final_state_trace": list(final_state.get("trace", [])),
+            "fork": {
+                "source_run_id": source.id,
+                "source_checkpoint_id": cp,
+                "state_patch": state_patch or {},
+            },
+        }
+        fault_summary = _summarize_faults(final_state)
+        if fault_summary is not None:
+            summary["fault_injection"] = fault_summary
+
+        await _emit_trace_events(repos, fork_run.id, final_state)
+        await repos.runs.update_on_complete(
+            fork_run.id,
+            thread_id=result.get("thread_id"),
+            checkpoint_id=cp,
+            trajectory_summary=summary,
+        )
+        await repos.run_events.log(
+            fork_run.id,
+            "checkpoint",
+            payload={"forked_from_run_id": source.id, "checkpoint_id": cp},
+        )
+        score = await _score_and_persist(
+            repositories=repos, run_orm=fork_run, case_orm=case
+        )
+        await sess.commit()
+
+        return {
+            "run_id": fork_run.id,
+            "source_run_id": source.id,
+            "thread_id": result.get("thread_id"),
+            "checkpoint_id": cp,
+            "status": "completed",
+            "score": score,
+        }
 
 
 # ---------------------------------------------------------------------------
@@ -384,12 +623,20 @@ async def _execute_experiment_async(experiment_id: str) -> dict[str, Any]:
 
         status_breakdown = await repos.runs.aggregate_status(exp.id)
 
+        # --- 6. Aggregate metrics (pass rate / recovery / flaky) ---
+        from agentlab.scoring.reporting import build_experiment_report
+
+        report = await build_experiment_report(repos, exp.id)
+
         return {
             "experiment_id": exp.id,
             "status": final_status.value,
             "total_runs": len(persisted_runs),
             "errors": error_count,
             "status_breakdown": status_breakdown,
+            "metrics": report.metrics.to_dict(),
+            "flaky_cases": report.flaky_cases,
+            "per_case": report.per_case,
             "results": results,
         }
 
@@ -470,6 +717,26 @@ def score_run(self, run_id: str) -> dict[str, Any]:
 
     log.info("score_run.started", run_id=run_id, task_id=self.request.id)
     return asyncio.run(_go())
+
+
+@shared_task(name="agentlab.fork_run", bind=True)
+def fork_run(
+    self,
+    source_run_id: str,
+    checkpoint_id: str | None = None,
+    state_patch: dict[str, Any] | None = None,
+    fork_thread_id: str | None = None,
+) -> dict[str, Any]:
+    """Fork a new run off ``source_run_id``'s checkpoint (Phase 2)."""
+    log.info("fork_run.started", source_run_id=source_run_id, task_id=self.request.id)
+    return asyncio.run(
+        _execute_fork_run_async(
+            source_run_id=source_run_id,
+            checkpoint_id=checkpoint_id,
+            state_patch=state_patch,
+            fork_thread_id=fork_thread_id,
+        )
+    )
 
 
 @shared_task(name="agentlab.finalize_experiment", bind=True)

@@ -106,8 +106,11 @@ def compute_experiment_metrics(
     flaky = [s for s in score_list if s.get("status") == ScoreStatus.FLAKY.value]
     m.flaky_rate = len(flaky) / m.total_cases if m.total_cases else 0.0
 
-    # Fault behaviour — restrict to FAULTED runs
-    faulted = [r for r in run_list if r.get("run_kind") == RunKind.FAULTED.value]
+    # Fault behaviour — every run that had faults injected (FAULTED + MITIGATED).
+    # "故障运行数" in the plan covers both groups: FAULTED measures propagation,
+    # MITIGATED measures whether an explicit recovery strategy worked.
+    fault_kinds = {RunKind.FAULTED.value, RunKind.MITIGATED.value}
+    faulted = [r for r in run_list if r.get("run_kind") in fault_kinds]
     if faulted:
         recovered = [r for r in faulted if r.get("recovered")]
         propagated = [r for r in faulted if r.get("fault_propagated")]

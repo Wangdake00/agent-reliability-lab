@@ -220,6 +220,18 @@ class RunRepository(BaseRepository[RunORM]):
         await self.s.flush()
         return obj
 
+    async def update_metadata(self, run_id: str, **fields: Any) -> RunORM | None:
+        """Merge ``fields`` into the run's JSON metadata column."""
+        obj = await self.get(run_id)
+        if obj is None:
+            return None
+        merged = dict(obj.metadata or {})
+        merged.update(fields)
+        obj.metadata = merged
+        obj.updated_at = _now_utc()
+        await self.s.flush()
+        return obj
+
     async def list_by_experiment(self, experiment_id: str) -> list[RunORM]:
         stmt = (
             select(self.model)

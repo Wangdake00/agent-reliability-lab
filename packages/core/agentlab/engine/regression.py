@@ -108,8 +108,9 @@ def evaluate_gate(
     if new_failure_count > 0 and not cfg.allow_new_failure:
         failures.append(f"new_failures: {new_failure_count} (allow_new_failure=false)")
 
-    # Overall status
-    has_regression = any("REGRESSED" in f or "new_failures" in f for f in failures)
+    # Overall status — any gate failure counts as a regression (a metric drop,
+    # a flaky-rate rise, or a brand-new failing case).
+    has_regression = bool(failures)
     improved = (
         candidate.pass_rate > baseline.pass_rate
         or candidate.fault_recovery_rate > baseline.fault_recovery_rate
@@ -138,15 +139,29 @@ def compare_versions(
     gate_config: QualityGateConfig | None = None,
 ) -> RegressionReport:
     """Build a full :class:`RegressionReport` from baseline + candidate data."""
-    baseline_metrics = ExperimentMetrics(
-        pass_rate=baseline.pass_rate,
-        fault_recovery_rate=baseline.fault_recovery_rate,
-        fault_propagation_rate=baseline.fault_propagation_rate,
-        flaky_rate=baseline.flaky_rate,
-        p95_duration_ms=baseline.p95_duration_ms,
-        avg_cost_usd=baseline.avg_cost_usd,
-        **baseline.summary,
-    )
+    # Baseline.summary carries the full metrics snapshot under "metrics";
+    # older / hand-built baselines may store metrics fields at the top level.
+    summary = dict(baseline.summary or {})
+    metrics_payload = summary.get("metrics") or summary
+    allowed = set(ExperimentMetrics.__dataclass_fields__)
+    extra_metrics = {
+        k: v for k, v in metrics_payload.items()
+        if k in allowed and not isinstance(v, (dict, list))
+    }
+    metric_kwargs: dict[str, Any] = {
+        "pass_rate": baseline.pass_rate,
+        "fault_recovery_rate": baseline.fault_recovery_rate,
+        "fault_propagation_rate": baseline.fault_propagation_rate,
+        "flaky_rate": baseline.flaky_rate,
+        "p95_duration_ms": baseline.p95_duration_ms,
+        "avg_cost_usd": baseline.avg_cost_usd,
+    }
+    # Summary values (e.g. replay_consistency_rate) fill the remaining fields;
+    # explicit columns always win over the summary snapshot.
+    metric_kwargs.update({
+        k: v for k, v in extra_metrics.items() if k not in metric_kwargs
+    })
+    baseline_metrics = ExperimentMetrics(**metric_kwargs)
 
     # Per-case classification
     base_map = {c["case_id"]: c.get("status") for c in baseline_cases}

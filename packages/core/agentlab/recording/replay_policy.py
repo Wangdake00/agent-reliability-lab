@@ -77,7 +77,7 @@ class ReplayPolicy:
         self,
         *,
         node: str | None,
-        target_kind: Literal["model", "tool"],
+        target_kind: Literal["model", "tool", "retrieval"],
         target_name: str,
         call_index: int,
         cache_key: str,

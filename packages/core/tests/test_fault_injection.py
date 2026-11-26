@@ -158,6 +158,56 @@ async def test_miss_event_for_unmatched_call() -> None:
     assert miss.payload["reason"] == "tool mismatch"
 
 
+def _retrieval_spec(ft: FaultType, index: str = "poi_index") -> FaultSpec:
+    return FaultSpec(
+        layer=FaultLayer.RETRIEVAL,
+        type=ft,
+        target=FaultTarget(node="research", index=index, call_index=0),
+    )
+
+
+@pytest.mark.parametrize(
+    ("ft", "expected_kind"),
+    [
+        (FaultType.RETRIEVAL_EMPTY, "empty"),
+        (FaultType.RETRIEVAL_WRONG, "wrong"),
+        (FaultType.RETRIEVAL_DUPLICATE, "duplicate"),
+        (FaultType.RETRIEVAL_STALE, "stale"),
+    ],
+)
+def test_retrieval_fault_types(ft: FaultType, expected_kind: str) -> None:
+    spec = _retrieval_spec(ft)
+    engine = FaultInjectionEngine(_plan([spec]))
+    state = FaultRunState()
+    ctx = CallContext(
+        layer=FaultLayer.RETRIEVAL, node="research", index="poi_index", call_index=0
+    )
+    injected = engine.decide(ctx, state)
+    assert injected is not None
+
+    if expected_kind == "empty":
+        assert injected.empty_result is True
+    else:
+        assert injected.invalid_output is not None
+        assert injected.invalid_output["retrieval"] == expected_kind
+
+
+def test_retrieval_index_filter() -> None:
+    spec = _retrieval_spec(FaultType.RETRIEVAL_EMPTY, index="poi_index")
+    engine = FaultInjectionEngine(_plan([spec]))
+    state = FaultRunState()
+
+    wrong = CallContext(
+        layer=FaultLayer.RETRIEVAL, node="research", index="other_index", call_index=0
+    )
+    assert engine.decide(wrong, state) is None
+
+    right = CallContext(
+        layer=FaultLayer.RETRIEVAL, node="research", index="poi_index", call_index=0
+    )
+    assert engine.decide(right, state) is not None
+
+
 def test_jitter_produces_delay_within_range() -> None:
     from agentlab.engine.fault_injection import InjectedFault
 

@@ -146,6 +146,7 @@ class FaultTarget(AgentLabModel):
     node: str | None = None          # LangGraph node name
     tool: str | None = None          # tool name (for tool-layer faults)
     model: str | None = None         # model identifier (for model-layer faults)
+    index: str | None = None         # retrieval index name (for retrieval-layer faults)
     call_index: int | None = None    # None = match any call; N = only the Nth matching call (0-based)
     thread_id: str | None = None     # restrict to a specific run/session
 

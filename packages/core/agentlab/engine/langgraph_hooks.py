@@ -127,6 +127,26 @@ class LangGraphFaultHook:
             request_digest=self.tracker.digest_args(args),
         )
 
+    async def on_retrieval_call(
+        self,
+        *,
+        node: str | None,
+        index: str,
+        query: Any,
+    ) -> tuple[InjectedFault | None, RunEvent | None]:
+        """Called before a retrieval / vector-search call inside a node."""
+        ctx = CallContext(
+            layer=FaultLayer.RETRIEVAL,
+            node=node,
+            index=index,
+            thread_id=self.run.thread_id,
+            call_index=self.tracker.next_call_index(node, "retrieval", index),
+        )
+        return await self.engine.apply(
+            ctx, self.run_state, self.run.id,
+            request_digest=self.tracker.digest_args({"query": query}),
+        )
+
     # ------------------------------------------------------------------
     # Factory
     # ------------------------------------------------------------------

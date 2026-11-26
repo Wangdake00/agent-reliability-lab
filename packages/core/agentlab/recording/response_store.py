@@ -98,7 +98,7 @@ def build_response_key(
     agent_version_id: str,
     case_id: str,
     node: str | None,
-    target_kind: Literal["model", "tool"],
+    target_kind: Literal["model", "tool", "retrieval"],
     target_name: str,
     call_args: Any,
     call_index: int,

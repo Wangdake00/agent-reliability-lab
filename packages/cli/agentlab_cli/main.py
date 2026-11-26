@@ -67,7 +67,7 @@ async def _db_ctx(fn):
 @app.command()
 def version() -> None:
     """Print AgentLab version."""
-    console.print("agentlab v0.1.0 (phase 1 MVP)")
+    console.print("agentlab v0.1.0 (phase 2 differentiation)")
 
 
 # ---------------------------------------------------------------------------
@@ -252,6 +252,158 @@ def report_summary(experiment_id: str = typer.Argument(..., help="Experiment ID"
             style = {"clean": "green", "faulted": "yellow", "mitigated": "blue"}.get(k, "")
             table2.add_row(f"[{style}]{k}[/{style}]", str(min(v)), str(sum(v)//len(v)), str(max(v)))
         console.print(table2)
+
+
+# ---------------------------------------------------------------------------
+# baseline / regress groups (Phase 2)
+# ---------------------------------------------------------------------------
+
+
+baseline_app = typer.Typer(help="Capture and list metric baselines.")
+app.add_typer(baseline_app, name="baseline")
+
+
+@baseline_app.command("capture")
+def baseline_capture(experiment_id: str = typer.Argument(..., help="Experiment ID")) -> None:
+    """Snapshot an experiment's metrics as a reusable baseline."""
+    from agentlab.scoring.reporting import capture_baseline
+
+    async def _go(repos, sess):
+        baseline = await capture_baseline(repos, experiment_id)
+        await sess.commit()
+        return baseline
+
+    try:
+        baseline = _run_async(_db_ctx(_go))
+    except ValueError as e:
+        console.print(f"[red]✗ {e}[/red]")
+        raise typer.Exit(1) from e
+
+    console.print(f"[green]✓ baseline {baseline.id}[/green]")
+    console.print(f"  pass_rate={baseline.pass_rate:.4f} "
+                  f"recovery={baseline.fault_recovery_rate:.4f} "
+                  f"flaky={baseline.flaky_rate:.4f}")
+
+
+@baseline_app.command("list")
+def baseline_list() -> None:
+    """List captured baselines."""
+    async def _go(repos, sess):
+        return await repos.baselines.list(limit=100)
+
+    items = _run_async(_db_ctx(_go))
+    if not items:
+        console.print("[dim]no baselines captured[/dim]")
+        return
+    table = Table(title="Baselines")
+    table.add_column("id", style="cyan")
+    table.add_column("agent_version")
+    table.add_column("pass_rate", justify="right")
+    table.add_column("recovery", justify="right")
+    table.add_column("flaky", justify="right")
+    for b in items:
+        table.add_row(
+            b.id[:12] + "...", b.agent_version_id[:12] + "...",
+            f"{b.pass_rate:.3f}", f"{b.fault_recovery_rate:.3f}", f"{b.flaky_rate:.3f}",
+        )
+    console.print(table)
+
+
+regress_app = typer.Typer(help="Compare a candidate experiment against a baseline.")
+app.add_typer(regress_app, name="regress")
+
+
+@regress_app.command("compare")
+def regress_compare(
+    baseline_id: str = typer.Argument(..., help="Baseline ID"),
+    candidate_experiment_id: str = typer.Argument(..., help="Candidate experiment ID"),
+) -> None:
+    """Generate a regression report; exit code 1 when the quality gate fails."""
+    from agentlab.scoring.reporting import build_regression_report
+
+    async def _go(repos, sess):
+        report = await build_regression_report(
+            repos,
+            baseline_id=baseline_id,
+            candidate_experiment_id=candidate_experiment_id,
+        )
+        await sess.commit()
+        return report
+
+    try:
+        report = _run_async(_db_ctx(_go))
+    except ValueError as e:
+        console.print(f"[red]✗ {e}[/red]")
+        raise typer.Exit(1) from e
+
+    overall = (
+        report.overall_status.value
+        if hasattr(report.overall_status, "value")
+        else report.overall_status
+    )
+    gate = "[green]PASS[/green]" if report.gate_passed else "[red]FAIL[/red]"
+    console.print(f"[bold]Regression report {report.id}[/bold]  status={overall}  gate={gate}")
+    for failure in report.gate_failures:
+        console.print(f"  [red]- {failure}[/red]")
+    for case in report.per_case:
+        style = {
+            "regressed": "red", "improved": "green", "new_failure": "red",
+        }.get(case.get("regression_status"), "dim")
+        console.print(
+            f"  [{style}]{case.get('regression_status')}[/{style}] "
+            f"{case.get('case_id')[:12]}... "
+            f"({case.get('baseline_status')} → {case.get('candidate_status')})"
+        )
+
+    if not report.gate_passed:
+        raise typer.Exit(1)
+
+
+# ---------------------------------------------------------------------------
+# run group — checkpoint fork
+# ---------------------------------------------------------------------------
+
+
+run_app = typer.Typer(help="Inspect runs and fork from checkpoints.")
+app.add_typer(run_app, name="run")
+
+
+@run_app.command("fork")
+def run_fork(
+    source_run_id: str = typer.Argument(..., help="Source run ID"),
+    checkpoint: str = typer.Option(
+        "", "--checkpoint", "-c", help="Checkpoint ID (default: run's latest)"
+    ),
+    patch: str = typer.Option("{}", "--patch", "-p", help="JSON state patch"),
+    thread: str = typer.Option("", "--thread", help="Explicit fork thread ID"),
+) -> None:
+    """Fork a new run off a checkpoint (original thread untouched)."""
+    import json as _json
+
+    try:
+        state_patch = _json.loads(patch or "{}")
+    except _json.JSONDecodeError as e:
+        console.print(f"[red]✗ invalid --patch JSON: {e}[/red]")
+        raise typer.Exit(1) from e
+
+    from apps.worker.agentlab_worker.tasks.experiment import _execute_fork_run_async
+
+    try:
+        result = _run_async(_execute_fork_run_async(
+            source_run_id=source_run_id,
+            checkpoint_id=checkpoint or None,
+            state_patch=state_patch,
+            fork_thread_id=thread or None,
+        ))
+    except ValueError as e:
+        console.print(f"[red]✗ {e}[/red]")
+        raise typer.Exit(1) from e
+
+    console.print(f"[green]✓ forked run {result['run_id']}[/green]")
+    console.print(f"  source:     {result['source_run_id']}")
+    console.print(f"  thread:     {result['thread_id']}")
+    console.print(f"  checkpoint: {result['checkpoint_id']}")
+    console.print(f"  scores:     {[s['metric'] for s in result['score']['scores']]}")
 
 
 # ---------------------------------------------------------------------------

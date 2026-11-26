@@ -66,8 +66,8 @@ class LangGraphAdapter(AgentAdapter):
         plan = context.get("fault_plan")
         if plan is not None:
             cfg["fault_hook"] = LangGraphFaultHook.for_run(run, plan)
-        # Pass-through injection for controlled replay / recording.
-        for key in ("recording", "policy"):
+        # Pass-through injection for controlled replay / recording / recovery.
+        for key in ("recording", "policy", "recovery"):
             if context.get(key) is not None:
                 cfg[key] = context[key]
         return cfg

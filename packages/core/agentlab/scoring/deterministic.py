@@ -18,7 +18,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any, Iterable
 
-from agentlab.enums import RunStatus, ScoreStatus, TrajectoryMatchMode
+from agentlab.enums import RunKind, RunStatus, ScoreStatus, TrajectoryMatchMode
 from agentlab.models.domain import Run, RunEvent, Score, TestCase
 
 
@@ -94,6 +94,9 @@ class DeterministicScorer:
         scores.append(self._check_forbidden_tools(run, case, events))
         scores.append(self._check_step_count(run, case, events))
         scores.append(self._check_assertions(run, case, events))
+        fault_score = self._check_fault_behaviour(run)
+        if fault_score is not None:
+            scores.append(fault_score)
 
         all_passed = all(s.passed for s in scores)
         overall = ScoreStatus.PASSED if all_passed else ScoreStatus.FAILED
@@ -189,6 +192,51 @@ class DeterministicScorer:
             passed=passed,
             reason=f"actual={steps}, min={min_steps}, max={max_steps}",
             judge="deterministic",
+        )
+
+    @staticmethod
+    def _check_fault_behaviour(run: Run) -> Score | None:
+        """Score fault handling for FAULTED / MITIGATED runs.
+
+        Recovery facts are written by the worker into
+        ``run.trajectory_summary["fault_injection"]`` (derived from the graph
+        trace).  A fault that never fired produces no extra metric.
+
+        * MITIGATED → ``fault_recovery``: passed when the run recovered
+          (completed after the fault and did not propagate errors).
+        * FAULTED   → ``fault_propagation``: passed when the fault did not
+          propagate (the agent tolerated it without mitigation).
+        """
+        summary = run.trajectory_summary or {}
+        info = summary.get("fault_injection")
+        if not info:
+            return None
+
+        kind = run.run_kind
+        if kind == RunKind.MITIGATED:
+            metric = "fault_recovery"
+            passed = bool(info.get("recovered")) and not info.get("propagated")
+        elif kind == RunKind.FAULTED:
+            metric = "fault_propagation"
+            passed = not bool(info.get("propagated"))
+        else:
+            return None
+
+        actions = info.get("recovery_actions") or []
+        return Score(
+            run_id=run.id,
+            case_id=run.case_id,
+            metric=metric,
+            passed=passed,
+            reason=(
+                f"injected={info.get('faults_injected')} "
+                f"types={info.get('fault_types')} "
+                f"recovered={bool(info.get('recovered'))} "
+                f"propagated={bool(info.get('propagated'))} "
+                f"actions={actions}"
+            ),
+            judge="deterministic",
+            details={"fault_injection": info},
         )
 
     @staticmethod
