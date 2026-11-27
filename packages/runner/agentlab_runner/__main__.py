@@ -31,8 +31,18 @@ def _build_parser() -> argparse.ArgumentParser:
     p.add_argument(
         "--run-kind",
         default="CLEAN",
-        choices=["CLEAN"],
-        help="Run kind (CLEAN only in subprocess runner v1).",
+        choices=["CLEAN", "FAULTED", "MITIGATED"],
+        help="CLEAN = plain run; FAULTED = inject faults; MITIGATED = inject + retry recovery.",
+    )
+    p.add_argument(
+        "--fault-plan",
+        default=None,
+        help="JSON string — serialized FaultPlan {version, faults:[...]} (required for FAULTED/MITIGATED).",
+    )
+    p.add_argument(
+        "--tool-policy",
+        default=None,
+        help="JSON string — list of allowed tool names (reserved; not enforced yet).",
     )
     p.add_argument(
         "--kwargs",
@@ -83,6 +93,28 @@ def main(argv: list[str] | None = None) -> int:
         )
         return 2
 
+    fault_plan = None
+    if args.fault_plan:
+        try:
+            fault_plan = json.loads(args.fault_plan)
+        except json.JSONDecodeError as exc:
+            print(
+                f"agentlab_runner: --fault-plan is not valid JSON: {exc}",
+                file=sys.stderr,
+            )
+            return 2
+
+    tool_policy = None
+    if args.tool_policy:
+        try:
+            tool_policy = json.loads(args.tool_policy)
+        except json.JSONDecodeError as exc:
+            print(
+                f"agentlab_runner: --tool-policy is not valid JSON: {exc}",
+                file=sys.stderr,
+            )
+            return 2
+
     # If --cwd is relative, resolve it now so os.chdir inside run_graph sees an
     # absolute path (LangGraph internals sometimes re-resolve relative paths).
     target_cwd = args.target_cwd
@@ -100,6 +132,8 @@ def main(argv: list[str] | None = None) -> int:
         env_file=args.env_file,
         target_cwd=target_cwd,
         extra_path=args.extra_path,
+        fault_plan=fault_plan,
+        tool_policy=tool_policy,
     )
 
 

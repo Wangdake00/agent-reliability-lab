@@ -38,6 +38,8 @@ import traceback
 from pathlib import Path
 from typing import Any
 
+from .faults import FaultRuntime, install_fault_patches, parse_fault_plan, summarize_faults
+
 # ---------------------------------------------------------------------------
 # stdout marker contract — worker parses everything between these two lines.
 # ---------------------------------------------------------------------------
@@ -59,6 +61,8 @@ def run_graph(
     env_file: str | None = None,
     target_cwd: str | None = None,
     extra_path: list[str] | None = None,
+    fault_plan: dict[str, Any] | None = None,
+    tool_policy: list[str] | None = None,
 ) -> int:
     """Run one LangGraph graph instance and print the result blob to stdout.
 
@@ -67,8 +71,9 @@ def run_graph(
             colon + callable name).  The callable signature must be
             ``(checkpointer=None, **kwargs) -> CompiledStateGraph``.
         case_input: The TestCase.input dict, merged into the initial graph state.
-        run_kind: ``CLEAN`` only for now (FAULTED / MITIGATED are future work —
-            the subprocess runner is deliberately simple in v1).
+        run_kind: ``CLEAN`` / ``FAULTED`` / ``MITIGATED``.  Non-CLEAN kinds
+            require ``fault_plan`` and activate external fault injection by
+            patching LangChain's BaseChatModel / BaseTool inside this process.
         kwargs: Additional keyword args forwarded to the factory.
         timeout_seconds: Hard timeout on graph.astream.
         run_id: Optional run identifier carried through to configurable.thread_id.
@@ -81,6 +86,10 @@ def run_graph(
         extra_path: Directories to prepend to ``sys.path`` before import —
             used by AgentLab worker to inject the target project root and
             (optionally) the AgentLab packages/runner root itself.
+        fault_plan: Serialized FaultPlan (``{"version": ..., "faults": [...]}``)
+            — required for FAULTED / MITIGATED runs.
+        tool_policy: Optional tool-name allowlist enforced by... (reserved;
+            not yet wired through the external patches — v1 scope note).
 
     Returns:
         0 on success, 1 on any failure (exception message goes through the
@@ -100,6 +109,34 @@ def run_graph(
         "factory": factory_spec,
         "success": False,
     }
+
+    # --- Step 0b: fault-plan validation (fail fast, before any work) --------
+    fault_events: list[dict[str, Any]] = []
+    uninstall_patches: Any = None
+    runtime: FaultRuntime | None = None
+    if run_kind != "CLEAN":
+        try:
+            faults = parse_fault_plan(fault_plan)
+        except ValueError as exc:
+            result.update({
+                "success": False,
+                "error_type": "FaultPlanError",
+                "error_message": str(exc),
+                "traceback": traceback.format_exc(),
+            })
+            _emit_blob(result)
+            return 1
+        if not faults:
+            result.update({
+                "success": False,
+                "error_type": "FaultPlanError",
+                "error_message": (
+                    f"run_kind={run_kind} requires a non-empty fault plan"
+                ),
+            })
+            _emit_blob(result)
+            return 1
+        runtime = FaultRuntime(faults, run_kind, thread_id=thread_id or run_id)
 
     try:
         # --- Step 1: resolve factory --------------------------------------
@@ -137,26 +174,35 @@ def run_graph(
             )
 
         # --- Step 3: run --------------------------------------------------
-        final_state, trajectory_events = asyncio.run(
-            _run_once(
-                compiled,
-                case_input,
-                run_kind=run_kind,
-                thread_id=thread_id or run_id or _uuid(),
-                timeout_seconds=timeout_seconds,
+        if runtime is not None:
+            # External fault injection: patch LangChain entrypoints in THIS
+            # process only; restore right after astream completes.
+            uninstall_patches = install_fault_patches(runtime, fault_events)
+        try:
+            final_state, trajectory_events = asyncio.run(
+                _run_once(
+                    compiled,
+                    case_input,
+                    run_kind=run_kind,
+                    thread_id=thread_id or run_id or _uuid(),
+                    timeout_seconds=timeout_seconds,
+                )
             )
-        )
+        finally:
+            if uninstall_patches is not None:
+                uninstall_patches()
 
         # --- Step 4: assemble result blob --------------------------------
+        events = [*fault_events, *trajectory_events]
         result.update(
             {
                 "success": True,
                 "final_state": _jsonable(final_state),
-                "events": [_jsonable(e) for e in trajectory_events],
+                "events": [_jsonable(e) for e in events],
             }
         )
         result["trajectory_summary"] = _build_trajectory_summary(
-            final_state, trajectory_events, run_kind
+            final_state, events, run_kind
         )
 
     except Exception as exc:  # noqa: BLE001 — we *want* every error captured
@@ -168,6 +214,12 @@ def run_graph(
                 "traceback": traceback.format_exc(),
             }
         )
+        result["trajectory_summary"] = {
+            "final_state": {},
+            "events": [_jsonable(e) for e in fault_events],
+            "run_kind": run_kind,
+            "fault_injection": summarize_faults(run_kind, fault_events, run_success=False),
+        }
 
     _emit_blob(result)
     return 0 if result["success"] else 1
@@ -253,7 +305,7 @@ def _build_trajectory_summary(
         "final_state": final_state,
         "events": events,
         "run_kind": run_kind,
-        "fault_injection": {"applied": False, "recovered": None},
+        "fault_injection": summarize_faults(run_kind, events, run_success=True),
     }
 
 
