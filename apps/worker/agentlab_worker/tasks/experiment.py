@@ -291,90 +291,141 @@ async def _execute_one_run(
     from agentlab.recording.replay_policy import ReplayPolicy
     from agentlab_adapters.langgraph import LangGraphAdapter
 
-    from apps.worker.agentlab_worker.executor import get_or_build_graph
-
-    graph = get_or_build_graph(agent_version_orm.id, agent_version_orm.graph_config)
+    from apps.worker.agentlab_worker.executor import (
+        _parse_graph_config,
+        get_or_build_graph,
+        get_runtime_spec,
+        spawn_runner,
+    )
 
     domain_case = _orm_to_model(DomainTestCase, case_orm)
     run_kind = RunKind(run_orm.run_kind)
 
+    # -----------------------------------------------------------------
+    # 路线 V: subprocess spawn（graph_config.runtime 存在时走这里）
+    # -----------------------------------------------------------------
+    runtime = get_runtime_spec(agent_version_orm.id, agent_version_orm.graph_config)
+    _, _, factory_kwargs, factory_path, _ = _parse_graph_config(
+        agent_version_orm.id, agent_version_orm.graph_config
+    )
+
     await repositories.runs.set_status(run_orm.id, RunStatus.RUNNING)
 
-    # Langfuse 关联（可选项；未配置时 no-op，不影响实验）
-    tracer = get_tracer()
-    run_trace = tracer.start_run_trace(
-        run_id=run_orm.id,
-        run_kind=run_kind.value,
-        case_id=case_orm.id,
-        experiment_id=experiment_id,
-    )
-    await repositories.runs.update_metadata(
-        run_orm.id,
-        langfuse_trace_id=run_orm.id,
-        langfuse_enabled=run_trace is not None,
-    )
+    if runtime is not None:
+        if run_kind != RunKind.CLEAN:
+            raise RuntimeError(
+                "subprocess spawn 模式（runtime 已配置）暂只支持 CLEAN；"
+                f"当前 run_kind={run_kind.value}，请移除 graph_config.runtime"
+                f"或只创建 CLEAN 实验。FAULTED/MITIGATED 等 runner 扩展 configurable 后启用。"
+            )
 
-    # ORM stores `version` + `faults` separately; domain.FaultPlan needs both as Pydantic
-    domain_plan: DomainFaultPlan | None = None
-    if fault_plan_orm is not None:
-        domain_plan = DomainFaultPlan(
-            name=fault_plan_orm.name or "runtime-fault-plan",
-            version=fault_plan_orm.version,
-            faults=fault_plan_orm.faults,
+        case_input = (
+            domain_case.input
+            if isinstance(domain_case.input, dict)
+            else {"query": str(domain_case.input)}
         )
-        plan_dict = {"version": fault_plan_orm.version, "faults": fault_plan_orm.faults}
+        # Langfuse 关联也给 spawn run 挂上（可选项）
+        tracer = get_tracer()
+        run_trace = tracer.start_run_trace(
+            run_id=run_orm.id,
+            run_kind=run_kind.value,
+            case_id=case_orm.id,
+            experiment_id=experiment_id,
+        )
+        await repositories.runs.update_metadata(
+            run_orm.id,
+            langfuse_trace_id=run_orm.id,
+            langfuse_enabled=run_trace is not None,
+        )
+
+        result = spawn_runner(
+            runtime=runtime,
+            factory_path=factory_path,
+            kwargs=factory_kwargs,
+            case_input=case_input,
+            run_kind="CLEAN",
+            run_id=run_orm.id,
+            agent_version_id=agent_version_orm.id,
+        )
     else:
-        plan_dict = None
-    fault_points = _extract_fault_points(plan_dict)
+        # --- 路线 I: import 模式（原有逻辑不变） ---
+        graph = get_or_build_graph(agent_version_orm.id, agent_version_orm.graph_config)
 
-    adapter = LangGraphAdapter(graph)
+        # Langfuse 关联（可选项；未配置时 no-op，不影响实验）
+        tracer = get_tracer()
+        run_trace = tracer.start_run_trace(
+            run_id=run_orm.id,
+            run_kind=run_kind.value,
+            case_id=case_orm.id,
+            experiment_id=experiment_id,
+        )
+        await repositories.runs.update_metadata(
+            run_orm.id,
+            langfuse_trace_id=run_orm.id,
+            langfuse_enabled=run_trace is not None,
+        )
 
-    context: dict[str, Any] = {
-        "experiment_id": experiment_id,
-        "case_id": case_orm.id,
-        "agent_id": agent_version_orm.agent_id,
-        "agent_version_id": agent_version_orm.id,
-        "run_kind": run_kind.value,
-    }
-    if tool_policy is not None:
-        context["tool_policy"] = tool_policy
-
-    if run_kind == RunKind.CLEAN:
-        # CLEAN: live execution + record every tool call
-        context["recording"] = recording_store
-    elif run_kind in (RunKind.FAULTED, RunKind.MITIGATED):
-        # FAULTED / MITIGATED:  LangGraphFaultHook needs domain.FaultPlan
-        if domain_plan:
-            context["fault_plan"] = domain_plan
-        if fault_points:
-            context["policy"] = ReplayPolicy(
-                store=recording_store,
-                experiment_id=experiment_id,
-                fault_points=fault_points,
+        # ORM stores `version` + `faults` separately; domain.FaultPlan needs both as Pydantic
+        domain_plan: DomainFaultPlan | None = None
+        if fault_plan_orm is not None:
+            domain_plan = DomainFaultPlan(
+                name=fault_plan_orm.name or "runtime-fault-plan",
+                version=fault_plan_orm.version,
+                faults=fault_plan_orm.faults,
             )
-        # MITIGATED 开启真实恢复策略（重试 / 降级），FAULTED 保持故障传播
-        context["recovery"] = run_kind == RunKind.MITIGATED
+            plan_dict = {"version": fault_plan_orm.version, "faults": fault_plan_orm.faults}
+        else:
+            plan_dict = None
+        fault_points = _extract_fault_points(plan_dict)
 
-    try:
-        result = await adapter.run(domain_case, context=context)
-    except Exception as e:
-        # 故障运行失败 → 记录为故障传播，供恢复率 / 传播率统计
-        if run_kind != RunKind.CLEAN and domain_plan is not None:
-            await repositories.runs.update_metadata(
-                run_orm.id,
-                fault_injection={
-                    "faults_injected": None,
-                    "recovered": False,
-                    "propagated": True,
-                    "error": str(e),
-                },
-            )
-            await repositories.run_events.log(
-                run_orm.id,
-                "exception",
-                payload={"stage": "adapter.run", "error": str(e)},
-            )
-        raise
+        adapter = LangGraphAdapter(graph)
+
+        context: dict[str, Any] = {
+            "experiment_id": experiment_id,
+            "case_id": case_orm.id,
+            "agent_id": agent_version_orm.agent_id,
+            "agent_version_id": agent_version_orm.id,
+            "run_kind": run_kind.value,
+        }
+        if tool_policy is not None:
+            context["tool_policy"] = tool_policy
+
+        if run_kind == RunKind.CLEAN:
+            # CLEAN: live execution + record every tool call
+            context["recording"] = recording_store
+        elif run_kind in (RunKind.FAULTED, RunKind.MITIGATED):
+            # FAULTED / MITIGATED:  LangGraphFaultHook needs domain.FaultPlan
+            if domain_plan:
+                context["fault_plan"] = domain_plan
+            if fault_points:
+                context["policy"] = ReplayPolicy(
+                    store=recording_store,
+                    experiment_id=experiment_id,
+                    fault_points=fault_points,
+                )
+            # MITIGATED 开启真实恢复策略（重试 / 降级），FAULTED 保持故障传播
+            context["recovery"] = run_kind == RunKind.MITIGATED
+
+        try:
+            result = await adapter.run(domain_case, context=context)
+        except Exception as e:
+            # 故障运行失败 → 记录为故障传播，供恢复率 / 传播率统计
+            if run_kind != RunKind.CLEAN and domain_plan is not None:
+                await repositories.runs.update_metadata(
+                    run_orm.id,
+                    fault_injection={
+                        "faults_injected": None,
+                        "recovered": False,
+                        "propagated": True,
+                        "error": str(e),
+                    },
+                )
+                await repositories.run_events.log(
+                    run_orm.id,
+                    "exception",
+                    payload={"stage": "adapter.run", "error": str(e)},
+                )
+            raise
 
     from agentlab.security.redaction import redact_data
 

@@ -279,3 +279,157 @@ async def test_trajectory_summary_contains_redacted_final_state() -> None:
     summary = repos.runs.completed[run_id]["trajectory_summary"]
     assert summary["final_state"]["summary"] == "杭州三日游"
     assert summary["final_state"]["trace"][0]["node"] == "research"
+
+
+# ---------------------------------------------------------------------------
+# 路线 V: subprocess spawn 模式
+# ---------------------------------------------------------------------------
+
+
+import sys as _sys  # noqa: E402 — 需要 sys.executable
+from pathlib import Path as _Path  # noqa: E402
+
+
+def test_get_runtime_spec_parses_valid_runtime() -> None:
+    from apps.worker.agentlab_worker.executor import (
+        GraphLoadError,
+        RuntimeSpec,
+        get_runtime_spec,
+    )
+
+    spec = get_runtime_spec(
+        "v1",
+        {
+            "factory": "x:y",
+            "runtime": {
+                "venv_python": r"C:\proj\.venv\python.exe",
+                "cwd": r"C:\proj",
+                "env_file": ".env",
+                "timeout": 120,
+            },
+        },
+    )
+    assert isinstance(spec, RuntimeSpec)
+    assert spec.venv_python == r"C:\proj\.venv\python.exe"
+    assert spec.cwd == r"C:\proj"
+    assert spec.env_file == ".env"
+    assert spec.timeout == 120
+
+
+def test_get_runtime_spec_none_when_absent() -> None:
+    from apps.worker.agentlab_worker.executor import get_runtime_spec
+
+    assert get_runtime_spec("v1", None) is None
+    assert get_runtime_spec("v1", {"factory": "x:y", "kwargs": {}}) is None
+    assert get_runtime_spec("v1", {}) is None
+
+
+@pytest.mark.parametrize(
+    ("config", "message"),
+    [
+        ({"runtime": 123}, "runtime must be an object"),
+        ({"runtime": {}}, "runtime.venv_python is required"),
+        ({"runtime": {"venv_python": 123}}, "venv_python is required"),
+        ({"runtime": {"venv_python": "a", "cwd": 1}}, "cwd must be a string"),
+        ({"runtime": {"venv_python": "a", "env_file": 1}}, "env_file must be a string"),
+        ({"runtime": {"venv_python": "a", "timeout": 0}}, "timeout must be a positive int"),
+        ({"unknown": True, "runtime": {"venv_python": "a"}}, "unknown graph_config keys"),
+    ],
+)
+def test_runtime_spec_rejects_invalid_configs(config: Any, message: str) -> None:
+    from apps.worker.agentlab_worker.executor import GraphLoadError, get_runtime_spec
+
+    with pytest.raises(GraphLoadError, match=message):
+        get_runtime_spec("v1", config)
+
+
+@pytest.mark.slow
+def test_spawn_runner_via_subprocess() -> None:
+    """Run demo_agent through a subprocess spawned from AgentLab's own venv.
+
+    This exercises the full spawn path: worker python → subprocess.run →
+    target python loads agentlab_runner → agentlab_runner imports the demo
+    factory, compiles the graph, streams it, and emits the marker blob.
+    """
+    from apps.worker.agentlab_worker.executor import RuntimeSpec, spawn_runner
+
+    # test_executor.py lives at apps/worker/tests/ → parents[3] = AgentLab 根
+    agentlab_root = _Path(__file__).resolve().parents[3]
+    runner_root = agentlab_root / "packages" / "runner"
+    assert runner_root.exists(), f"runner root missing: {runner_root}"
+
+    runtime = RuntimeSpec(
+        venv_python=_sys.executable,  # AgentLab's own venv — target in this test
+        cwd=str(agentlab_root),
+        timeout=20,
+    )
+
+    result = spawn_runner(
+        runtime=runtime,
+        factory_path="examples.phase0.demo_agent:build_graph",
+        kwargs={},
+        case_input={"query": "测评spawn"},
+        run_kind="CLEAN",
+        run_id="runner-test-1",
+        agent_version_id="demo-version",
+    )
+
+    assert result["run_id"] == "runner-test-1"
+    assert result["checkpoint_id"] is None  # subprocess runner always has no checkpoint_id
+    final_state = result["final_state"]
+    assert "summary" in final_state
+    assert "trace" in final_state
+    assert final_state.get("query") == "测评spawn"
+    # demo 图会 append trace 条目
+    assert len(final_state["trace"]) >= 2
+
+
+def test_spawn_runner_missing_venv_is_crisp() -> None:
+    from apps.worker.agentlab_worker.executor import (
+        GraphLoadError,
+        RuntimeSpec,
+        spawn_runner,
+    )
+
+    runtime = RuntimeSpec(
+        venv_python=r"C:\nonexistent_proj\.venv\python.exe",
+        timeout=10,
+    )
+    with pytest.raises(GraphLoadError, match="does not exist"):
+        spawn_runner(
+            runtime=runtime,
+            factory_path="x:y",
+            kwargs={},
+            case_input={},
+            run_kind="CLEAN",
+            run_id="err-test",
+            agent_version_id="v",
+        )
+
+
+@pytest.mark.slow
+def test_spawn_runner_factory_import_failure() -> None:
+    """runner imports a factory that doesn't exist → success=False → spawn raises."""
+    from apps.worker.agentlab_worker.executor import (
+        GraphLoadError,
+        RuntimeSpec,
+        spawn_runner,
+    )
+
+    runtime = RuntimeSpec(
+        venv_python=_sys.executable,
+        cwd=str(_Path(__file__).resolve().parents[3]),
+        timeout=10,
+    )
+    with pytest.raises(GraphLoadError, match="spawn_runner failed") as excinfo:
+        spawn_runner(
+            runtime=runtime,
+            factory_path="nonexistent.pkg:build_graph",
+            kwargs={},
+            case_input={},
+            run_kind="CLEAN",
+            run_id="import-fail",
+            agent_version_id="v",
+        )
+    # 错误信息里要包含 runner 真正的异常，而不是笼统 "subprocess failed"
+    assert "ImportError" in str(excinfo.value) or "No module named" in str(excinfo.value)

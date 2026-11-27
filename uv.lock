@@ -13,6 +13,7 @@ members = [
     "agentlab-api",
     "agentlab-cli",
     "agentlab-core",
+    "agentlab-runner",
     "agentlab-worker",
 ]
 
@@ -151,6 +152,11 @@ dev = [
     { name = "pytest-cov", specifier = ">=4.1,<5.0" },
     { name = "ruff", specifier = ">=0.2,<1.0" },
 ]
+
+[[package]]
+name = "agentlab-runner"
+version = "0.1.0"
+source = { editable = "packages/runner" }
 
 [[package]]
 name = "agentlab-worker"

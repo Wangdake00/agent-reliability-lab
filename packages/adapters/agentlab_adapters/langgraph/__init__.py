@@ -20,6 +20,23 @@ from __future__ import annotations
 import uuid
 from typing import Any
 
+# ---------------------------------------------------------------------------
+# LangChain 1.5.x / LangChain-Core 1.8.x compatibility shim.
+#
+# langchain-core 1.8 的 callbacks manager 仍在读取 `langchain.debug`
+#（见 langchain_core/globals.py `_get_debug`），但 langchain 顶层包在
+# 1.5.x 已移除这个旧属性——import langgraph.astream 时会炸在
+# AttributeError: module 'langchain' has no attribute 'debug'。
+# 在任何 langgraph/langchain 子模块导入之前显式补上它即可。
+# ---------------------------------------------------------------------------
+try:
+    import langchain as _langchain
+
+    if not hasattr(_langchain, "debug"):
+        _langchain.debug = False  # type: ignore[attr-defined]
+except Exception:  # pragma: no cover - langchain 没装时静默跳过
+    pass
+
 from agentlab.adapters.base import AgentAdapter
 from agentlab.engine.langgraph_hooks import LangGraphFaultHook
 from agentlab.enums import RunKind, RunStatus
