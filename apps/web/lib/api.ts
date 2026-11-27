@@ -18,6 +18,7 @@ export interface ExperimentSummary {
   fault_plan_id?: string | null;
   repeat_count: number;
   enable_mitigation: boolean;
+  error_message?: string | null;
   created_at?: string;
   metadata?: Record<string, unknown>;
 }
@@ -263,6 +264,25 @@ export async function createExperiment(
   return res.data;
 }
 
+export interface RunScoreDetail {
+  metric: string;
+  passed: boolean;
+  score?: number | null;
+  reason?: string | null;
+  judge?: string;
+}
+
+export interface ExperimentRunDetail {
+  id: string;
+  case_id: string;
+  run_kind: string;
+  status: string;
+  duration_ms?: number | null;
+  trajectory_summary?: Record<string, unknown>;
+  fault_injection?: Record<string, unknown>;
+  scores: RunScoreDetail[];
+}
+
 export interface ExperimentReport {
   experiment: ExperimentSummary;
   total_runs: number;
@@ -271,7 +291,7 @@ export interface ExperimentReport {
   flaky_cases: string[];
   per_case: Array<Record<string, unknown>>;
   scoring: Record<string, number>;
-  runs: Array<Record<string, unknown>>;
+  runs: ExperimentRunDetail[];
 }
 
 export async function getExperimentReport(

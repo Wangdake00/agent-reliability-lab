@@ -11,6 +11,13 @@ import {
   listAgentVersions,
 } from "../../lib/api";
 
+const DEFAULT_GRAPH_FACTORY = "examples.phase0.demo_agent:build_graph";
+
+function versionFactory(version: AgentVersionInfo): string | null {
+  const factory = version.graph_config?.factory;
+  return typeof factory === "string" && factory.trim() ? factory : null;
+}
+
 export default function AgentsPage() {
   const [agents, setAgents] = useState<AgentInfo[]>([]);
   const [versions, setVersions] = useState<Record<string, AgentVersionInfo[]>>({});
@@ -18,6 +25,9 @@ export default function AgentsPage() {
   const [name, setName] = useState("");
   const [description, setDescription] = useState("");
   const [versionTag, setVersionTag] = useState<Record<string, string>>({});
+  const [factoryPath, setFactoryPath] = useState<Record<string, string>>({});
+  const [factoryKwargs, setFactoryKwargs] = useState<Record<string, string>>({});
+  const [versionError, setVersionError] = useState<Record<string, string>>({});
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
@@ -72,10 +82,32 @@ export default function AgentsPage() {
   const submitVersion = async (agentId: string) => {
     const tag = (versionTag[agentId] || "").trim();
     if (!tag) return;
+    const factory = (factoryPath[agentId] ?? DEFAULT_GRAPH_FACTORY).trim() || DEFAULT_GRAPH_FACTORY;
+    const rawKwargs = (factoryKwargs[agentId] ?? "").trim();
+
+    let kwargs: Record<string, unknown> = {};
+    if (rawKwargs) {
+      try {
+        const parsed: unknown = JSON.parse(rawKwargs);
+        if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) {
+          throw new Error("工厂参数必须是 JSON 对象，例如 {\"marker\": \"v2\"}");
+        }
+        kwargs = parsed as Record<string, unknown>;
+      } catch (err) {
+        const message = err instanceof Error ? err.message : String(err);
+        setVersionError((prev) => ({ ...prev, [agentId]: `工厂参数 JSON 解析失败：${message}` }));
+        return;
+      }
+    }
+
     setError(null);
     setNotice(null);
+    setVersionError((prev) => ({ ...prev, [agentId]: "" }));
     try {
-      await createAgentVersion(agentId, { version_tag: tag });
+      await createAgentVersion(agentId, {
+        version_tag: tag,
+        graph_config: { factory, kwargs },
+      });
       setNotice(`已创建版本：${tag}`);
       setVersionTag((prev) => ({ ...prev, [agentId]: "" }));
       const items = await listAgentVersions(agentId);
@@ -192,26 +224,80 @@ export default function AgentsPage() {
                           (versions[agent.id] ?? []).map((v) => (
                             <div
                               key={v.id}
-                              className="flex items-center gap-3 text-sm bg-white border rounded-lg px-3 py-2"
+                              className="flex items-start gap-3 text-sm bg-white border rounded-lg px-3 py-2"
                             >
-                              <span className="font-medium">{v.version_tag}</span>
-                              <span className="text-xs text-slate-400">{v.id}</span>
+                              <div className="min-w-0 flex-1">
+                                <div className="flex flex-wrap items-center gap-2">
+                                  <span className="font-medium">{v.version_tag}</span>
+                                  <span className="text-xs text-slate-400 break-all">
+                                    {v.id}
+                                  </span>
+                                </div>
+                                <div className="text-xs text-slate-500 mt-0.5 break-all">
+                                  图工厂：{versionFactory(v) ?? "默认示例图"}
+                                </div>
+                              </div>
                             </div>
                           ))
                         )}
                       </div>
-                      <div className="flex items-center gap-2">
-                        <input
-                          value={versionTag[agent.id] ?? ""}
-                          onChange={(e) =>
-                            setVersionTag((prev) => ({
-                              ...prev,
-                              [agent.id]: e.target.value,
-                            }))
-                          }
-                          placeholder="新版本标签，如 v2-retry"
-                          className="border rounded-lg px-3 py-1.5 text-sm w-64"
-                        />
+                      <div className="space-y-2">
+                        <div className="flex flex-wrap items-end gap-2">
+                          <div>
+                            <label className="block text-xs text-slate-500 mb-1">
+                              版本标签 *
+                            </label>
+                            <input
+                              value={versionTag[agent.id] ?? ""}
+                              onChange={(e) =>
+                                setVersionTag((prev) => ({
+                                  ...prev,
+                                  [agent.id]: e.target.value,
+                                }))
+                              }
+                              placeholder="新版本标签，如 v2-retry"
+                              className="border rounded-lg px-3 py-1.5 text-sm w-56"
+                            />
+                          </div>
+                          <div className="flex-1 min-w-[260px]">
+                            <label className="block text-xs text-slate-500 mb-1">
+                              图工厂路径
+                            </label>
+                            <input
+                              value={factoryPath[agent.id] ?? DEFAULT_GRAPH_FACTORY}
+                              onChange={(e) =>
+                                setFactoryPath((prev) => ({
+                                  ...prev,
+                                  [agent.id]: e.target.value,
+                                }))
+                              }
+                              placeholder={DEFAULT_GRAPH_FACTORY}
+                              className="w-full border rounded-lg px-3 py-1.5 text-sm font-mono"
+                            />
+                          </div>
+                        </div>
+                        <div>
+                          <label className="block text-xs text-slate-500 mb-1">
+                            工厂参数 kwargs（JSON 对象，可选）
+                          </label>
+                          <textarea
+                            value={factoryKwargs[agent.id] ?? ""}
+                            onChange={(e) =>
+                              setFactoryKwargs((prev) => ({
+                                ...prev,
+                                [agent.id]: e.target.value,
+                              }))
+                            }
+                            rows={2}
+                            placeholder='{"marker": "v2"}'
+                            className="w-full border rounded-lg px-3 py-1.5 text-sm font-mono"
+                          />
+                        </div>
+                        {versionError[agent.id] && (
+                          <div className="text-xs text-red-600">
+                            {versionError[agent.id]}
+                          </div>
+                        )}
                         <button
                           onClick={() => void submitVersion(agent.id)}
                           className="px-3 py-1.5 border rounded-lg text-sm hover:bg-white"

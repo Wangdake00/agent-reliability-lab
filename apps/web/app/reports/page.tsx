@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { Fragment, useEffect, useState } from "react";
 
 import {
   ExperimentReport,
@@ -60,6 +60,7 @@ export default function ReportsPage() {
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
+  const [expandedRun, setExpandedRun] = useState<string | null>(null);
 
   useEffect(() => {
     (async () => {
@@ -74,6 +75,7 @@ export default function ReportsPage() {
   const openReport = async (experimentId: string) => {
     if (!experimentId) return;
     setSelectedId(experimentId);
+    setExpandedRun(null);
     setLoading(true);
     setError(null);
     try {
@@ -156,6 +158,29 @@ export default function ReportsPage() {
 
       {report && (
         <>
+          {report.experiment.error_message && (
+            <div className="mb-6 bg-red-50 border border-red-200 text-red-700 rounded-xl p-4 text-sm">
+              <div className="font-medium mb-1">实验错误信息</div>
+              <div className="break-all">{report.experiment.error_message}</div>
+            </div>
+          )}
+
+          {(report.flaky_cases ?? []).length > 0 && (
+            <div className="mb-6 bg-amber-50 border border-amber-200 text-amber-800 rounded-xl p-4 text-sm">
+              <div className="font-medium mb-2">结果波动用例（flaky）</div>
+              <div className="flex flex-wrap gap-2">
+                {report.flaky_cases.map((caseId) => (
+                  <span
+                    key={caseId}
+                    className="font-mono text-xs bg-white border border-amber-200 rounded px-2 py-0.5 break-all"
+                  >
+                    {caseId}
+                  </span>
+                ))}
+              </div>
+            </div>
+          )}
+
           <div className="grid grid-cols-2 md:grid-cols-4 gap-3 mb-6">
             {METRIC_LABELS.map(([key, label]) => (
               <div key={key} className="bg-white border rounded-xl p-4">
@@ -219,6 +244,7 @@ export default function ReportsPage() {
               <thead className="bg-slate-50 text-slate-500 text-left">
                 <tr>
                   <th className="px-5 py-2.5 font-medium">运行 ID</th>
+                  <th className="px-5 py-2.5 font-medium">用例 ID</th>
                   <th className="px-5 py-2.5 font-medium">类型</th>
                   <th className="px-5 py-2.5 font-medium">状态</th>
                   <th className="px-5 py-2.5 font-medium">耗时（毫秒）</th>
@@ -228,29 +254,84 @@ export default function ReportsPage() {
               </thead>
               <tbody>
                 {report.runs.map((run) => {
-                  const fault =
-                    (run.fault_injection as Record<string, unknown>) ?? {};
+                  const fault = run.fault_injection ?? {};
+                  const expanded = expandedRun === run.id;
                   return (
-                    <tr key={String(run.id)} className="border-t">
-                      <td className="px-5 py-2.5 text-xs text-slate-400">
-                        {String(run.id).slice(0, 12)}…
-                      </td>
-                      <td className="px-5 py-2.5">
-                        {RUN_KIND_LABELS[String(run.run_kind)] ?? String(run.run_kind)}
-                      </td>
-                      <td className="px-5 py-2.5">
-                        {STATUS_LABELS[String(run.status)] ?? String(run.status)}
-                      </td>
-                      <td className="px-5 py-2.5 text-slate-500">
-                        {run.duration_ms != null ? String(run.duration_ms) : "—"}
-                      </td>
-                      <td className="px-5 py-2.5">
-                        {fault.recovered ? "是" : "否"}
-                      </td>
-                      <td className="px-5 py-2.5">
-                        {fault.propagated ? "是" : "否"}
-                      </td>
-                    </tr>
+                    <Fragment key={run.id}>
+                      <tr
+                        className="border-t hover:bg-slate-50 cursor-pointer"
+                        onClick={() => setExpandedRun(expanded ? null : run.id)}
+                      >
+                        <td className="px-5 py-2.5 text-xs text-slate-400">
+                          <span className="inline-block w-3 text-slate-400">
+                            {expanded ? "▾" : "▸"}
+                          </span>
+                          {run.id.slice(0, 12)}…
+                        </td>
+                        <td className="px-5 py-2.5 text-xs text-slate-500">
+                          {run.case_id || "—"}
+                        </td>
+                        <td className="px-5 py-2.5">
+                          {RUN_KIND_LABELS[run.run_kind] ?? run.run_kind}
+                        </td>
+                        <td className="px-5 py-2.5">
+                          {STATUS_LABELS[run.status] ?? run.status}
+                        </td>
+                        <td className="px-5 py-2.5 text-slate-500">
+                          {run.duration_ms != null ? String(run.duration_ms) : "—"}
+                        </td>
+                        <td className="px-5 py-2.5">
+                          {fault.recovered ? "是" : "否"}
+                        </td>
+                        <td className="px-5 py-2.5">
+                          {fault.propagated ? "是" : "否"}
+                        </td>
+                      </tr>
+                      {expanded && (
+                        <tr className="border-t bg-slate-50">
+                          <td colSpan={7} className="px-8 py-3">
+                            {(run.scores ?? []).length === 0 ? (
+                              <div className="text-sm text-slate-400">暂无评分</div>
+                            ) : (
+                              <table className="w-full text-xs">
+                                <thead className="text-slate-500 text-left">
+                                  <tr>
+                                    <th className="py-1 pr-3 font-medium">指标</th>
+                                    <th className="py-1 pr-3 font-medium">结果</th>
+                                    <th className="py-1 font-medium">原因</th>
+                                  </tr>
+                                </thead>
+                                <tbody>
+                                  {run.scores.map((score, i) => (
+                                    <tr key={`${run.id}-${i}`} className="border-t border-slate-200">
+                                      <td className="py-1 pr-3 font-mono">
+                                        {score.metric}
+                                      </td>
+                                      <td
+                                        className={`py-1 pr-3 ${
+                                          score.passed
+                                            ? "text-emerald-600"
+                                            : "text-red-600 font-medium"
+                                        }`}
+                                      >
+                                        {score.passed ? "通过" : "失败"}
+                                      </td>
+                                      <td
+                                        className={`py-1 break-all ${
+                                          score.passed ? "text-slate-500" : "text-red-700"
+                                        }`}
+                                      >
+                                        {score.reason ?? "—"}
+                                      </td>
+                                    </tr>
+                                  ))}
+                                </tbody>
+                              </table>
+                            )}
+                          </td>
+                        </tr>
+                      )}
+                    </Fragment>
                   );
                 })}
               </tbody>

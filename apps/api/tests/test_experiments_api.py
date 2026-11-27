@@ -151,6 +151,32 @@ async def test_cancel_terminal_experiment_rejected(client, repos, seeded) -> Non
     assert resp.status_code == 400
 
 
+@pytest.mark.asyncio
+async def test_create_case_persists_assertions(client, seeded) -> None:
+    """用例的 assertions 规则需要原样落库并在列表接口回读。"""
+    assertions = [
+        {"type": "tool_called", "tool": "search_pois", "min_calls": 1},
+        {"type": "state_equals", "path": "summary", "value": "杭州"},
+    ]
+    resp = await client.post(
+        f"/api/v1/suites/{seeded['suite'].id}/cases",
+        json={
+            "title": "assertion-case",
+            "input": {"query": "hangzhou"},
+            "expected": {"assertions": assertions},
+        },
+    )
+    assert resp.status_code == 200, resp.text
+    created = resp.json()["data"]
+    assert created["expected"]["assertions"] == assertions
+
+    listing = await client.get(f"/api/v1/suites/{seeded['suite'].id}/cases")
+    assert listing.status_code == 200
+    items = listing.json()["data"]
+    match = next(item for item in items if item["id"] == created["id"])
+    assert match["expected"]["assertions"] == assertions
+
+
 # 注：worker 安全点取消的重型 E2E 在 examples/phase3/verify_engineering.py
 # 中验证（单事件循环）。ASGITransport 下后台任务会复用跨 loop 的全局
 # engine，不适合在 pytest 里做真实后台执行。

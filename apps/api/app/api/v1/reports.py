@@ -101,6 +101,7 @@ async def experiment_report(
         "runs": [
             {
                 "id": r.id,
+                "case_id": r.case_id,
                 "run_kind": r.run_kind.value if hasattr(r.run_kind, "value") else str(r.run_kind),
                 "status": r.status.value if hasattr(r.status, "value") else str(r.status),
                 "duration_ms": r.duration_ms,

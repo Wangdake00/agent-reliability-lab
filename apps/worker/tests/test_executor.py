@@ -144,3 +144,138 @@ def test_empty_config_loads_demo_graph() -> None:
 def test_invalid_graph_config_has_clear_error(config: Any, message: str) -> None:
     with pytest.raises(GraphLoadError, match=message):
         get_or_build_graph(uuid4().hex, config)
+
+
+# ---------------------------------------------------------------------------
+# trajectory_summary.final_state (feeds state_equals / state_contains assertions)
+# ---------------------------------------------------------------------------
+
+
+class _SummaryState(TypedDict, total=False):
+    query: str
+    trace: list[dict[str, Any]]
+    call_count: int
+    summary: str
+
+
+def build_summary_graph(checkpointer: Any | None = None) -> Any:
+    def produce(state: _SummaryState) -> dict[str, Any]:
+        return {
+            "summary": "杭州三日游",
+            "trace": [
+                *state.get("trace", []),
+                {"node": "research", "tool": "search_pois", "call_index": 0},
+            ],
+        }
+
+    builder = StateGraph(_SummaryState)
+    builder.add_node("research", produce)
+    builder.add_edge(START, "research")
+    builder.add_edge("research", END)
+    return builder.compile(checkpointer=checkpointer)
+
+
+class _Row:
+    """Minimal ORM-like row: only the attributes the worker reads."""
+
+    def __init__(self, **kwargs: Any) -> None:
+        self.__dict__.update(kwargs)
+
+
+class _FakeRuns:
+    def __init__(self) -> None:
+        self.completed: dict[str, dict[str, Any]] = {}
+        self.metadata: dict[str, dict[str, Any]] = {}
+
+    async def set_status(self, run_id: str, status: Any, error_message: str | None = None) -> None:
+        return None
+
+    async def update_metadata(self, run_id: str, **kwargs: Any) -> None:
+        self.metadata.setdefault(run_id, {}).update(kwargs)
+
+    async def update_on_complete(self, run_id: str, **kwargs: Any) -> None:
+        self.completed[run_id] = kwargs
+
+
+class _FakeRunEvents:
+    def __init__(self) -> None:
+        self.logged: list[dict[str, Any]] = []
+
+    async def log(self, run_id: str, event_type: str, **kwargs: Any) -> None:
+        self.logged.append({"run_id": run_id, "event_type": event_type, **kwargs})
+
+    async def list(self, run_id: str, limit: int = 1000) -> list[Any]:
+        return []
+
+
+class _FakeScores:
+    def __init__(self) -> None:
+        self.created: list[dict[str, Any]] = []
+
+    async def create(self, **kwargs: Any) -> None:
+        self.created.append(kwargs)
+
+
+class _FakeRepos:
+    def __init__(self) -> None:
+        self.runs = _FakeRuns()
+        self.run_events = _FakeRunEvents()
+        self.scores = _FakeScores()
+
+
+@pytest.mark.asyncio
+async def test_trajectory_summary_contains_redacted_final_state() -> None:
+    from agentlab.enums import RunKind, RunStatus
+    from agentlab.models.domain import TestCaseExpected
+    from agentlab.recording.response_store import RecordingStore
+
+    from apps.worker.agentlab_worker.tasks.experiment import _execute_one_run
+
+    repos = _FakeRepos()
+    version_id = uuid4().hex
+    run_id = uuid4().hex
+
+    run_orm = _Row(
+        id=run_id,
+        experiment_id="exp-1",
+        case_id="case-1",
+        run_kind=RunKind.CLEAN,
+        agent_id="agent-1",
+        agent_version_id=version_id,
+        status=RunStatus.COMPLETED,
+        duration_ms=12,
+        input_tokens=0,
+        output_tokens=0,
+        total_cost_usd=0.0,
+        trajectory_summary={},
+        metadata={},
+    )
+    case_orm = _Row(
+        id="case-1",
+        suite_id="suite-1",
+        title="summary-case",
+        input={"query": "hangzhou"},
+        expected=TestCaseExpected(),
+        tags=[],
+        metadata={},
+    )
+    version_orm = _Row(
+        id=version_id,
+        agent_id="agent-1",
+        version_tag="v1",
+        graph_config={"factory": f"{__name__}:build_summary_graph", "kwargs": {}},
+    )
+
+    await _execute_one_run(
+        repositories=repos,
+        run_orm=run_orm,
+        case_orm=case_orm,
+        agent_version_orm=version_orm,
+        fault_plan_orm=None,
+        recording_store=RecordingStore(),
+        experiment_id="exp-1",
+    )
+
+    summary = repos.runs.completed[run_id]["trajectory_summary"]
+    assert summary["final_state"]["summary"] == "杭州三日游"
+    assert summary["final_state"]["trace"][0]["node"] == "research"

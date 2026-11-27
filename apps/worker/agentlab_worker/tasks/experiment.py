@@ -385,6 +385,8 @@ async def _execute_one_run(
         "final_state_trace": redact_data(
             list(final_state.get("trace", [])), enabled=_redaction_enabled()
         ),
+        # 供断言规则的 state_equals / state_contains 读取
+        "final_state": redact_data(final_state, enabled=_redaction_enabled()),
     }
     fault_summary = _summarize_faults(final_state)
     if fault_summary is not None:
@@ -542,6 +544,7 @@ async def _execute_fork_run_async(
             "final_state_trace": redact_data(
                 list(final_state.get("trace", [])), enabled=_redaction_enabled()
             ),
+            "final_state": redact_data(final_state, enabled=_redaction_enabled()),
             "fork": {
                 "source_run_id": source.id,
                 "source_checkpoint_id": cp,
