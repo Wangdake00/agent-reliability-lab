@@ -235,6 +235,7 @@ def spawn_runner(
     run_kind: str,
     run_id: str,
     agent_version_id: str,
+    fault_plan: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Spawn ``<runtime.venv_python> -m agentlab_runner ...`` and return its result blob.
 
@@ -245,7 +246,8 @@ def spawn_runner(
             "thread_id": str,
             "checkpoint_id": str | None,   # always None in spawn mode
             "final_state": dict,
-            "trajectory":   list[dict],     # runner events
+            "trajectory":   list[dict],     # runner events (incl. fault audit)
+            "fault_summary": dict | None,   # fault_injection summary (non-CLEAN)
         }
 
     Raises :class:`GraphLoadError` on subprocess failure (non-zero rc, runner
@@ -287,6 +289,8 @@ def spawn_runner(
     ]
     if runtime.env_file:
         cmd += ["--env-file", runtime.env_file]
+    if fault_plan is not None:
+        cmd += ["--fault-plan", json.dumps(fault_plan, ensure_ascii=False, default=str)]
     for ep in extra_paths:
         cmd += ["--extra-path", ep]
 
@@ -337,12 +341,14 @@ def spawn_runner(
 
     final_state = blob.get("final_state") or {}
     events = blob.get("events") or []
+    blob_summary = (blob.get("trajectory_summary") or {}).get("fault_injection")
     return {
         "run_id": blob.get("run_id", run_id),
         "thread_id": blob.get("run_id", run_id),
         "checkpoint_id": None,  # subprocess runner has no checkpoint_id we can read back
         "final_state": final_state,
         "trajectory": events,
+        "fault_summary": blob_summary,
     }
 
 

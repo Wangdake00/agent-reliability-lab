@@ -312,12 +312,18 @@ async def _execute_one_run(
     await repositories.runs.set_status(run_orm.id, RunStatus.RUNNING)
 
     if runtime is not None:
-        if run_kind != RunKind.CLEAN:
-            raise RuntimeError(
-                "subprocess spawn 模式（runtime 已配置）暂只支持 CLEAN；"
-                f"当前 run_kind={run_kind.value}，请移除 graph_config.runtime"
-                f"或只创建 CLEAN 实验。FAULTED/MITIGATED 等 runner 扩展 configurable 后启用。"
-            )
+        # FAULTED / MITIGATED 需要一份序列化的故障计划；CLEAN 不需要。
+        plan_json: dict[str, Any] | None = None
+        if run_kind in (RunKind.FAULTED, RunKind.MITIGATED):
+            if fault_plan_orm is None:
+                raise RuntimeError(
+                    f"run_kind={run_kind.value} 需要关联故障计划（fault_plan_id），"
+                    "请在创建实验时选择 FaultPlan，或改用 CLEAN"
+                )
+            plan_json = {
+                "version": fault_plan_orm.version,
+                "faults": fault_plan_orm.faults,
+            }
 
         case_input = (
             domain_case.input
@@ -338,15 +344,51 @@ async def _execute_one_run(
             langfuse_enabled=run_trace is not None,
         )
 
-        result = spawn_runner(
-            runtime=runtime,
-            factory_path=factory_path,
-            kwargs=factory_kwargs,
-            case_input=case_input,
-            run_kind="CLEAN",
-            run_id=run_orm.id,
-            agent_version_id=agent_version_orm.id,
-        )
+        try:
+            result = spawn_runner(
+                runtime=runtime,
+                factory_path=factory_path,
+                kwargs=factory_kwargs,
+                case_input=case_input,
+                run_kind=run_kind.value.upper(),
+                run_id=run_orm.id,
+                agent_version_id=agent_version_orm.id,
+                fault_plan=plan_json,
+            )
+        except Exception as exc:
+            # 故障运行失败 → 记录为故障传播（对齐 import 模式语义）
+            if run_kind != RunKind.CLEAN and plan_json is not None:
+                await repositories.runs.update_metadata(
+                    run_orm.id,
+                    fault_injection={
+                        "faults_injected": None,
+                        "recovered": False,
+                        "propagated": True,
+                        "error": str(exc)[:2000],
+                    },
+                )
+                await repositories.run_events.log(
+                    run_orm.id,
+                    "exception",
+                    payload={"stage": "spawn_runner", "error": str(exc)[:2000]},
+                )
+            raise
+
+        # 成功的故障运行：把 runner 回传的注入/恢复摘要挂到 run 元数据
+        if result.get("fault_summary"):
+            await repositories.runs.update_metadata(
+                run_orm.id,
+                fault_injection=result["fault_summary"],
+            )
+            for event in result.get("trajectory", []):
+                if isinstance(event, dict) and event.get("event_type") in (
+                    "fault_hit", "fault_error", "recovery_retry",
+                ):
+                    await repositories.run_events.log(
+                        run_orm.id,
+                        event["event_type"],
+                        payload=event,
+                    )
     else:
         # --- 路线 I: import 模式（原有逻辑不变） ---
         graph = get_or_build_graph(agent_version_orm.id, agent_version_orm.graph_config)
