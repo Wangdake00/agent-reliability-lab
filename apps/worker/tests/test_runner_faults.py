@@ -256,3 +256,27 @@ def test_spawn_faulted_without_plan_rejected_by_runner() -> None:
             run_id="spawn-no-plan",
             agent_version_id="v",
         )
+
+
+def test_spawn_input_validation_fail_fast() -> None:
+    """case_input keys outside the graph schema → runner rejects before astream.
+
+    Regression guard for the silent-input trap: a graph that reads
+    ``messages`` would otherwise greet instead of answering ``{"query": ...}``,
+    burning an entire experiment on useless runs.
+    """
+    from apps.worker.agentlab_worker.executor import GraphLoadError, spawn_runner
+
+    with pytest.raises(GraphLoadError, match="InputValidationError") as excinfo:
+        spawn_runner(
+            runtime=_fault_runtime(),
+            factory_path="examples.phase0.fault_demo_agent:build_graph",
+            kwargs={},
+            # FaultDemoState has query/pois/answer/trace — "user_input" is unknown.
+            case_input={"user_input": "hello"},
+            run_kind="CLEAN",
+            run_id="spawn-bad-input",
+            agent_version_id="v",
+        )
+    # The error message must tell the caller what the graph *does* accept.
+    assert "query" in str(excinfo.value)

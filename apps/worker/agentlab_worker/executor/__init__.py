@@ -253,91 +253,29 @@ def spawn_runner(
     Raises :class:`GraphLoadError` on subprocess failure (non-zero rc, runner
     reports success=False, or stdout missing the marker blob).
     """
-    # Validate venv_python exists up-front so the error is crisp.
-    if not Path(runtime.venv_python).exists():
-        raise GraphLoadError(
-            f"runtime.venv_python does not exist: {runtime.venv_python}"
-        )
-
-    # Assemble subprocess command — PYTHONPATH has two roots: AgentLab's
-    # packages/runner (for agentlab_runner itself) and the target project's
-    # cwd (so the runner can import the target factory's module).
-    extra_paths = [_RUNNER_ROOT]
-    if runtime.cwd:
-        extra_paths.append(runtime.cwd)
-
-    cmd: list[str] = [
-        runtime.venv_python,
-        "-m",
-        "agentlab_runner",
-        "--factory",
-        factory_path,
-        "--case-input",
-        json.dumps(case_input, ensure_ascii=False),
-        "--run-kind",
-        run_kind.upper(),
-        "--kwargs",
-        json.dumps(kwargs, ensure_ascii=False),
-        "--run-id",
-        run_id,
-        "--thread-id",
-        run_id,
-        "--timeout",
-        str(runtime.timeout),
-        "--cwd",
-        runtime.cwd or _RUNNER_ROOT,
-    ]
-    if runtime.env_file:
-        cmd += ["--env-file", runtime.env_file]
-    if fault_plan is not None:
-        cmd += ["--fault-plan", json.dumps(fault_plan, ensure_ascii=False, default=str)]
-    for ep in extra_paths:
-        cmd += ["--extra-path", ep]
-
-    # Inherit AgentLab worker's env; the runner only needs PYTHONPATH added.
-    sp_env = os.environ.copy()
-    existing_pp = sp_env.get("PYTHONPATH", "")
-    # Runner root + target cwd + whatever PYTHONPATH the parent already had.
-    pp_parts = extra_paths + ([existing_pp] if existing_pp else [])
-    sp_env["PYTHONPATH"] = os.pathsep.join(pp_parts)
+    from agentlab_runner.client import RunnerSpawnError, RuntimeSpec as _ClientRuntime
+    from agentlab_runner.client import run_in_target_venv
 
     try:
-        proc = subprocess.run(
-            cmd,
-            env=sp_env,
-            capture_output=True,
-            text=True,
-            cwd=runtime.cwd or None,
-            timeout=runtime.timeout + 60,  # grace period on top of graph timeout
+        blob = run_in_target_venv(
+            runtime=_ClientRuntime(
+                venv_python=runtime.venv_python,
+                cwd=runtime.cwd or "",
+                env_file=runtime.env_file or "",
+                timeout=runtime.timeout,
+            ),
+            factory_path=factory_path,
+            case_input=case_input,
+            run_kind=run_kind,
+            run_id=run_id,
+            kwargs=kwargs,
+            fault_plan=fault_plan,
+            thread_id=run_id,
         )
-    except subprocess.TimeoutExpired as exc:
+    except RunnerSpawnError as exc:
         raise GraphLoadError(
-            f"spawn_runner timed out at {runtime.timeout + 60}s for {factory_path}"
+            f"spawn_runner failed for AgentVersion {agent_version_id}: {exc}"
         ) from exc
-    except OSError as exc:
-        raise GraphLoadError(
-            f"spawn_runner could not launch {runtime.venv_python}: {exc}"
-        ) from exc
-
-    blob = _parse_runner_blob(proc.stdout)
-    if proc.returncode != 0 or not blob.get("success"):
-        # Runner always writes a JSON error blob; surface the real cause
-        # instead of the raw stderr (which will be langgraph internals).
-        err_type = blob.get("error_type", "")
-        err_msg = blob.get("error_message", "")
-        err_tb = blob.get("traceback", "")
-        stderr_tail = proc.stderr.strip()[-2000:] if proc.stderr else ""
-        # Placeholder messages from _parse_runner_blob (no stdout / no markers)
-        # carry no real cause — the child's stderr does (e.g. ModuleNotFoundError).
-        ctx = err_msg or "(no error message)"
-        detail = f"{err_type}: {ctx}" if err_type else ctx
-        if err_tb:
-            detail += f"\n--- runner traceback ---\n{err_tb}"
-        if stderr_tail and not err_tb:
-            detail += f"\n--- subprocess stderr ---\n{stderr_tail}"
-        raise GraphLoadError(
-            f"spawn_runner failed for AgentVersion {agent_version_id}: {detail}"
-        )
 
     final_state = blob.get("final_state") or {}
     events = blob.get("events") or []
@@ -350,46 +288,6 @@ def spawn_runner(
         "trajectory": events,
         "fault_summary": blob_summary,
     }
-
-
-# ---------------------------------------------------------------------------
-# stdout blob parsing (agentlab_runner emits ===AGENTLAB_RESULT_*=== markers)
-# ---------------------------------------------------------------------------
-
-_BEGIN = "===AGENTLAB_RESULT_BEGIN==="
-_END = "===AGENTLAB_RESULT_END==="
-
-
-def _parse_runner_blob(stdout: str) -> dict[str, Any]:
-    """Extract the JSON blob between the marker lines in runner stdout."""
-    if not stdout:
-        return {"success": False, "error_message": "(runner produced no stdout)"}
-
-    # Find the BEGIN / END markers — take the *last* pair in case the graph
-    # itself prints debug output to stdout (LangGraph logs sometimes do).
-    begin_idx = stdout.rfind(_BEGIN)
-    end_idx = stdout.rfind(_END)
-
-    if begin_idx == -1 or end_idx == -1 or end_idx <= begin_idx:
-        # No markers found: surface whatever the runner did print so the user
-        # can diagnose (often a Python import error on stderr, but the runner
-        # writes errors to stdout between markers too — this is a fallback).
-        return {
-            "success": False,
-            "error_message": "(runner stdout missing AGENTLAB_RESULT markers)",
-            "stdout_tail": stdout[-2000:],
-        }
-
-    json_text = stdout[begin_idx + len(_BEGIN) : end_idx].strip()
-    try:
-        return json.loads(json_text)
-    except json.JSONDecodeError as exc:
-        return {
-            "success": False,
-            "error_message": f"(runner blob is not valid JSON: {exc})",
-            "blob_tail": json_text[-1000:],
-        }
-
 
 __all__ = [
     "GraphLoadError",

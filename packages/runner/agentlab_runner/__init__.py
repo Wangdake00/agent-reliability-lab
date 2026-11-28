@@ -47,6 +47,15 @@ _BEGIN = "===AGENTLAB_RESULT_BEGIN==="
 _END = "===AGENTLAB_RESULT_END==="
 
 
+class InputValidationError(TypeError):
+    """case_input keys do not intersect the graph's declared input schema.
+
+    Raised *before* astream — a mismatch here means the graph would silently
+    ignore the whole input (e.g. ``{"query": ...}`` on a graph that reads
+    ``messages``) and return a useless greeting, burning an entire experiment.
+    """
+
+
 # ---------------------------------------------------------------------------
 # Public entrypoint: called by __main__.py after argparse parses.
 # ---------------------------------------------------------------------------
@@ -173,6 +182,12 @@ def run_graph(
                 f"or CompiledStateGraph (has .astream)"
             )
 
+        # --- Step 2c: fail-fast input validation ---------------------------
+        # Probe the graph's declared input schema; if none of the case_input
+        # keys appear in it, the graph would silently ignore the input and
+        # produce a useless run — fail now with the schema keys listed.
+        _validate_case_input(compiled, case_input, factory_spec)
+
         # --- Step 3: run --------------------------------------------------
         if runtime is not None:
             # External fault injection: patch LangChain entrypoints in THIS
@@ -228,6 +243,46 @@ def run_graph(
 # ---------------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------------
+
+def _input_schema_keys(compiled: Any) -> list[str] | None:
+    """Best-effort probe of the compiled graph's declared input keys."""
+    try:
+        schema = compiled.get_input_schema()
+    except Exception:  # noqa: BLE001 — schema introspection is best-effort
+        return None
+    fields = getattr(schema, "model_fields", None) or getattr(schema, "__fields__", None)
+    if fields:
+        keys = list(fields.keys())
+        # Newer langgraph versions wrap dict-style inputs in a pydantic
+        # RootModel whose only field is "root" — the real keys are dynamic
+        # and cannot be enumerated statically; skip validation (conservative,
+        # no false positives) instead of rejecting every input.
+        if keys == ["root"]:
+            return None
+        return keys
+    annotations = getattr(schema, "__annotations__", None)
+    return list(annotations.keys()) or None
+
+
+def _validate_case_input(
+    compiled: Any, case_input: dict[str, Any], factory_spec: str
+) -> None:
+    """Fail fast when the graph cannot possibly see any of the input keys."""
+    if not isinstance(case_input, dict) or not case_input:
+        return
+    keys = _input_schema_keys(compiled)
+    if not keys:
+        return
+    if not (set(case_input) & set(keys)):
+        raise InputValidationError(
+            f"case_input 的键与图 {factory_spec} 的 input schema 完全不交集 —— "
+            f"图将静默忽略全部输入并返回无意义结果。\n"
+            f"  case_input keys: {sorted(case_input)}\n"
+            f"  graph input schema keys: {sorted(keys)}\n"
+            f"  常见原因：图从 messages / user_prompt 读取用户输入，"
+            f"却传了 {{\"query\": ...}} 等自定义键。"
+        )
+
 
 def _resolve_factory(spec: str) -> Any:
     """Parse ``"pkg.mod:fn"`` into a callable."""
@@ -390,4 +445,4 @@ def _uuid() -> str:
     return uuid.uuid4().hex
 
 
-__all__ = ["run_graph"]
+__all__ = ["run_graph", "InputValidationError"]
