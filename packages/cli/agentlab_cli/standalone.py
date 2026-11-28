@@ -135,18 +135,36 @@ def execute_matrix(
     """Run (or resume) the matrix, then judge + aggregate.
 
     Returns the summary dict; artifacts are written under ``results_dir``.
+
+    Two target modes:
+    - spawn (default): target is a LangGraph venv, driven via
+      ``agentlab_runner.client.run_in_target_venv``.
+    - ``target.mode == "http"``: target is a running HTTP server; an
+      LLM fault proxy sits between it and its provider (language-agnostic).
     """
     from agentlab_runner.client import RuntimeSpec, RunnerSpawnError, run_in_target_venv
+    from agentlab_cli.http_mode import DEFAULT_PROXY_PORT
 
     tgt = matrix["target"]
-    runtime = RuntimeSpec(
-        venv_python=tgt["venv_python"],
-        cwd=tgt.get("cwd", ""),
-        env_file=tgt.get("env_file", ""),
-        timeout=int(tgt.get("timeout_seconds", 300)),
-    )
-    factory = tgt["factory"]
-    input_builder = tgt.get("input") or {"messages": [{"role": "user", "content": "{query}"}]}
+    is_http = tgt.get("mode") == "http"
+    if is_http:
+        from agentlab_cli.http_mode import LLMFaultProxy
+        proxy = LLMFaultProxy(
+            upstream=tgt["llm_upstream"],
+            port=int(tgt.get("proxy_port", DEFAULT_PROXY_PORT)),
+        )
+        proxy.start()
+        log(f"[proxy] LLM fault proxy on 127.0.0.1:{proxy.port} -> {proxy.upstream}")
+    else:
+        proxy = None
+        runtime = RuntimeSpec(
+            venv_python=tgt["venv_python"],
+            cwd=tgt.get("cwd", ""),
+            env_file=tgt.get("env_file", ""),
+            timeout=int(tgt.get("timeout_seconds", 300)),
+        )
+        factory = tgt["factory"]
+        input_builder = tgt.get("input") or {"messages": [{"role": "user", "content": "{query}"}]}
 
     rd = Path(results_dir)
     rd.mkdir(parents=True, exist_ok=True)
@@ -184,22 +202,47 @@ def execute_matrix(
             success=False, duration_ms=0,
         )
         try:
-            blob = run_in_target_venv(
-                runtime=runtime,
-                factory_path=factory,
-                case_input=_build_case_input(input_builder, case),
-                run_kind=kind,
-                run_id=run_id,
-                fault_plan=job["plan"] if kind != "CLEAN" else None,
-            )
-            rec.success = True
-            rec.answer = _extract_answer(blob.get("final_state") or {})
-            rec.fault_summary = (blob.get("trajectory_summary") or {}).get("fault_injection")
-            rec.fault_events = [
-                {k: e.get(k) for k in ("event_type", "layer", "target", "error", "delay_ms") if k in e}
-                for e in (blob.get("events") or [])
-                if isinstance(e, dict) and e.get("event_type") in FAULT_EVENTS
-            ]
+            if proxy is not None:
+                from agentlab_cli.http_mode import call_http_target, fault_summary_from_events
+                proxy.reset()
+                proxy.set_plan(job["plan"] if kind != "CLEAN" else None)
+                case_input = dict(case["input"]) if isinstance(case.get("input"), dict) \
+                    else {"query": case["query"]}
+                hr = call_http_target(tgt, case_input)
+                proxy.set_plan(None)  # passthrough between runs — never mis-fire
+                # Record the audit trail *before* failing: an injected fault
+                # that made the run fail is exactly when we need it.
+                evs = proxy.pop_events()
+                rec.fault_summary = fault_summary_from_events(evs, kind, hr.success)
+                # Normalize to the spawn-mode event contract so aggregate()
+                # and the HTML report treat both paths uniformly.
+                rec.fault_events = [
+                    {"event_type": "fault_hit" if e.get("injected") else "passthrough",
+                     "model": e.get("model"), "fault_type": e.get("fault_type"),
+                     "detail": e.get("detail")}
+                    for e in evs
+                ]
+                if not hr.success:
+                    raise RuntimeError(hr.error)
+                rec.success = True
+                rec.answer = hr.answer
+            else:
+                blob = run_in_target_venv(
+                    runtime=runtime,
+                    factory_path=factory,
+                    case_input=_build_case_input(input_builder, case),
+                    run_kind=kind,
+                    run_id=run_id,
+                    fault_plan=job["plan"] if kind != "CLEAN" else None,
+                )
+                rec.success = True
+                rec.answer = _extract_answer(blob.get("final_state") or {})
+                rec.fault_summary = (blob.get("trajectory_summary") or {}).get("fault_injection")
+                rec.fault_events = [
+                    {k: e.get(k) for k in ("event_type", "layer", "target", "error", "delay_ms") if k in e}
+                    for e in (blob.get("events") or [])
+                    if isinstance(e, dict) and e.get("event_type") in FAULT_EVENTS
+                ]
         except RunnerSpawnError as exc:
             rec.error_type = exc.error_type
             rec.error = str(exc)[:500]
@@ -225,6 +268,9 @@ def execute_matrix(
         if abort:
             log(f"[abort] {abort}")
             break
+
+    if proxy is not None:
+        proxy.stop()
 
     if abort:
         raise SystemExit(2)

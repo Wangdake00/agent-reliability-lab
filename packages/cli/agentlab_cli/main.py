@@ -440,7 +440,7 @@ def local_run(
 
     judge = None
     if not no_judge:
-        env = load_env_file(matrix.get("target", {}).get("env_file"))
+        env = load_env_file(matrix.get("target", {}).get("env_file") or matrix.get("env_file"))
         judge = LLMJudge.from_env(env, model=(matrix.get("judge") or {}).get("model", "qwen-flash"))
         if judge is None:
             console.print("[yellow]! 未找到 DASHSCOPE_API_KEY/OPENAI_API_KEY，跳过 LLM Judge[/yellow]")
