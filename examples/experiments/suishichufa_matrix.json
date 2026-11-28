@@ -1,0 +1,69 @@
+{
+  "$schema": "agentlab-experiment-matrix-v1",
+  "target": {
+    "name": "随食出发",
+    "factory": "app.agents.graph:_build_graph",
+    "venv_python": "C:\\Users\\32466\\Desktop\\随食出发\\.venv\\Scripts\\python.exe",
+    "cwd": "C:\\Users\\32466\\Desktop\\随食出发",
+    "env_file": "C:\\Users\\32466\\Desktop\\随食出发\\.env",
+    "timeout_seconds": 240
+  },
+  "trials": 1,
+  "cases": [
+    {"id": "rag_exact",   "group": "rag",      "query": "宫保鸡丁怎么做？",                     "source": "rag_cases.jsonl exact_name"},
+    {"id": "rag_constr",  "group": "rag",      "query": "想吃高蛋白低脂的鸡肉类菜",             "source": "rag_cases.jsonl constraint"},
+    {"id": "rag_negative","group": "rag",      "query": "佛跳墙怎么做？",                       "source": "rag_cases.jsonl negative（长尾，库内大概率无结果）"},
+    {"id": "nut_g01",     "group": "nutrition","query": "一份宫保鸡丁大概多少热量？帮我算一下卡路里", "source": "nutrition_cases.jsonl g01"},
+    {"id": "nut_g02",     "group": "nutrition","query": "番茄炒蛋的热量高吗？分析下营养成分",   "source": "nutrition_cases.jsonl g02"},
+    {"id": "list_shopping","group": "shopping","query": "帮我列一个做水煮鱼的购物清单",          "source": "功能链路"},
+    {"id": "ctrl_chat",   "group": "control",  "query": "你好呀",                               "source": "对照组：纯模型调用"},
+    {"id": "ctrl_reject", "group": "control",  "query": "今天北京天气怎么样",                   "source": "routing_cases.jsonl reject_001 越界拒绝"}
+  ],
+  "fault_plans": {
+    "F1_model_429": {
+      "description": "模型限流：任意模型调用第 1 次注入 429",
+      "faults": [
+        {"id": "f1-429", "layer": "model", "type": "rate_limit",
+         "error_message": "Rate limit exceeded (429, injected by AgentLab)",
+         "target": {}, "times": 1}
+      ]
+    },
+    "F2_rag_empty": {
+      "description": "RAG 检索空结果：search_recipes_rag 第 1 次调用返回空",
+      "faults": [
+        {"id": "f2-empty", "layer": "tool", "type": "empty_result",
+         "target": {"tool": "search_recipes_rag"}, "times": 1}
+      ]
+    },
+    "F3_tool_conn_err": {
+      "description": "工具连接失败：calculate_nutrition 与 generate_shopping_list 各注入 1 次",
+      "faults": [
+        {"id": "f3-nut", "layer": "tool", "type": "connection_error",
+         "error_message": "Connection reset by peer (injected by AgentLab)",
+         "target": {"tool": "calculate_nutrition"}, "times": 1},
+        {"id": "f3-list", "layer": "tool", "type": "connection_error",
+         "error_message": "Connection reset by peer (injected by AgentLab)",
+         "target": {"tool": "generate_shopping_list"}, "times": 1}
+      ]
+    }
+  },
+  "blocks": [
+    {"id": "A", "fault_plan": "F1_model_429",    "case_groups": ["rag", "nutrition", "shopping", "control"]},
+    {"id": "B", "fault_plan": "F2_rag_empty",    "case_groups": ["rag"]},
+    {"id": "C", "fault_plan": "F3_tool_conn_err","case_groups": ["nutrition", "shopping"]}
+  ],
+  "metrics": {
+    "injection_hit_rate": "存在 fault_hit 事件的 FAULTED/MITIGATED run 占比（平台正确性，期望 1.0）",
+    "clean_success_rate": "CLEAN run completed 占比（基线，期望 1.0）",
+    "faulted_propagation_rate": "FAULTED run failed 占比",
+    "faulted_graceful_rate": "FAULTED run completed 且答案可用的占比（LLM Judge ≥3 分）",
+    "mitigated_recovery_rate": "MITIGATED recovered=true 或 (completed 且存在 recovery_retry) 占比",
+    "recovery_latency_overhead_ms": "MITIGATED run 时长 − 同 case CLEAN run 时长",
+    "degradation_quality_gap": "同 case CLEAN 与 FAULTED 的 LLM Judge 均分差"
+  },
+  "notes": [
+    "对照组 case（ctrl_chat / ctrl_reject）不调工具：用于验证 F2/F3 计划零误伤（fault_hit 数应为 0）",
+    "rag_negative（佛跳墙）是长尾菜名：CLEAN 下可能走联网兜底，FAULTED 空结果下重点观察拒答/兜底行为",
+    "F3 计划含两个 fault spec，营养 case 只命中 f3-nut、清单 case 只命中 f3-list，另一 spec 不消耗"
+  ]
+}

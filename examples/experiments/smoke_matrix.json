@@ -1,0 +1,26 @@
+{
+  "$schema": "agentlab-experiment-matrix-v1",
+  "target": {
+    "name": "随食出发-smoke",
+    "factory": "app.agents.graph:_build_graph",
+    "venv_python": "C:/Users/32466/Desktop/随食出发/.venv/Scripts/python.exe",
+    "cwd": "C:/Users/32466/Desktop/随食出发",
+    "env_file": "C:/Users/32466/Desktop/随食出发/.env",
+    "timeout_seconds": 240
+  },
+  "trials": 1,
+  "cases": [
+    {"id": "smoke_rag", "group": "rag", "query": "宫保鸡丁怎么做？",
+     "assertions": [{"type": "answer_not_contains", "value": "对话处理失败"}]},
+    {"id": "smoke_ctrl", "group": "control", "query": "你好呀"}
+  ],
+  "fault_plans": {
+    "F1_model_429": {"faults": [{
+      "id": "f1", "layer": "model", "type": "rate_limit",
+      "error_message": "Rate limit exceeded (429, injected by AgentLab)",
+      "target": {}, "times": 1
+    }]}
+  },
+  "blocks": [{"id": "A", "fault_plan": "F1_model_429", "case_groups": ["rag", "control"]}],
+  "judge": {"model": "qwen-flash"}
+}
