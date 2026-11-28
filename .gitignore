@@ -56,3 +56,6 @@ desktop.ini
 .claude/
 .trae/
 memory/
+
+# experiment artifacts (regenerable via run_matrix.py / agentlab local run)
+examples/experiments/results/

@@ -33,7 +33,8 @@ for _cls_name in ("TyperArgument", "TyperOption"):
 
 import asyncio
 import json
-from typing import Optional
+from pathlib import Path
+from typing import Any, Optional
 
 import typer
 from rich.console import Console
@@ -404,6 +405,138 @@ def run_fork(
     console.print(f"  thread:     {result['thread_id']}")
     console.print(f"  checkpoint: {result['checkpoint_id']}")
     console.print(f"  scores:     {[s['metric'] for s in result['score']['scores']]}")
+
+
+# ---------------------------------------------------------------------------
+# standalone group — single-machine mode (no DB / broker required)
+# ---------------------------------------------------------------------------
+
+
+std_app = typer.Typer(help="单机模式：无需数据库/消息队列，直接测一个目标 agent。")
+app.add_typer(std_app, name="local", help="Standalone single-machine mode.")
+
+
+@std_app.command("run")
+def local_run(
+    config: str = typer.Argument(..., help="实验矩阵配置文件路径（.json / .yaml）"),
+    results_dir: str = typer.Option("", "--results-dir", "-o", help="结果输出目录（默认: 配置文件同级 results/）"),
+    fresh: bool = typer.Option(False, "--fresh", help="忽略已有结果，从头重跑"),
+    no_judge: bool = typer.Option(False, "--no-judge", help="跳过 LLM Judge 评分"),
+) -> None:
+    """Run a full experiment matrix against a target agent's venv, then write an HTML report."""
+    from agentlab_cli.standalone import aggregate, execute_matrix, load_config, load_env_file
+    from agentlab.scoring.llm_judge import LLMJudge
+    from agentlab_cli.report_html import write_report
+
+    try:
+        matrix = load_config(config)
+    except Exception as e:  # noqa: BLE001
+        console.print(f"[red]✗ 配置加载失败: {e}[/red]")
+        raise typer.Exit(1)
+
+    cfg_path = Path(config).resolve()
+    # Per-config results dir so two configs in the same folder never collide.
+    rd = Path(results_dir) if results_dir else cfg_path.parent / "results" / cfg_path.stem
+
+    judge = None
+    if not no_judge:
+        env = load_env_file(matrix.get("target", {}).get("env_file"))
+        judge = LLMJudge.from_env(env, model=(matrix.get("judge") or {}).get("model", "qwen-flash"))
+        if judge is None:
+            console.print("[yellow]! 未找到 DASHSCOPE_API_KEY/OPENAI_API_KEY，跳过 LLM Judge[/yellow]")
+
+    console.print(f"[bold]AgentLab 单机实验[/bold]  target={matrix['target'].get('name')}  "
+                  f"factory={matrix['target'].get('factory')}")
+    try:
+        summary = execute_matrix(matrix, results_dir=rd, fresh=fresh, judge=judge,
+                                 log=lambda m: console.print(m))
+    except SystemExit:
+        raise typer.Exit(2)
+
+    (rd / "summary.json").write_text(json.dumps(summary, ensure_ascii=False, indent=2), encoding="utf-8")
+    records = _load_records(rd / "matrix_runs.jsonl")
+    report_path = write_report(matrix, records, summary, rd / "report.html")
+
+    console.print(f"\n[green]✓ 完成[/green]  结果目录: {rd}")
+    _print_summary_table(summary)
+    console.print(f"[bold]报告:[/bold] {report_path}")
+
+
+@std_app.command("report")
+def local_report(config: str = typer.Argument(..., help="实验矩阵配置文件路径")) -> None:
+    """Rebuild the HTML report from existing results (no runs executed)."""
+    from agentlab_cli.standalone import aggregate, load_config, load_records_consolidated
+    from agentlab_cli.report_html import write_report
+
+    matrix = load_config(config)
+    cfg_path = Path(config).resolve()
+    rd = cfg_path.parent / "results" / cfg_path.stem
+    jsonl = rd / "matrix_runs.jsonl"
+    if not jsonl.exists():
+        console.print("[red]✗ 没有找到结果文件，先执行 local run[/red]")
+        raise typer.Exit(1)
+    consolidated = load_records_consolidated(jsonl)
+    records = [r.to_dict() for r in consolidated]
+    summary = aggregate(matrix, consolidated)
+    (rd / "summary.json").write_text(json.dumps(summary, ensure_ascii=False, indent=2), encoding="utf-8")
+    report_path = write_report(matrix, records, summary, rd / "report.html")
+    _print_summary_table(summary)
+    console.print(f"[bold]报告:[/bold] {report_path}")
+
+
+@std_app.command("init")
+def local_init(
+    target: str = typer.Argument(..., help="目标 agent 项目根目录"),
+    out: str = typer.Option("", "--out", help="输出配置文件路径（默认: 当前目录 agentlab_matrix_<项目名>.json）"),
+) -> None:
+    """Scan a target agent project and generate a starter experiment config."""
+    from agentlab_cli.standalone import init_target
+
+    try:
+        out_path = init_target(target, out or None)
+    except ValueError as e:
+        console.print(f"[red]✗ {e}[/red]")
+        raise typer.Exit(1)
+
+    import json as _json
+    cfg = _json.loads(Path(out_path).read_text(encoding="utf-8"))
+    console.print(f"[green]✓ 生成配置 {out_path}[/green]")
+    console.print(f"  factory:     {cfg['target']['factory']}")
+    console.print(f"  venv_python: {cfg['target']['venv_python']}")
+    console.print(f"  env_file:    {cfg['target']['env_file'] or '(未找到 .env)'}")
+    console.print("[dim]下一步：把 cases 换成真实评测问题，然后 agentlab local run <配置>[/dim]")
+
+
+def _load_records(jsonl: Path) -> list[dict[str, Any]]:
+    out = []
+    for line in jsonl.read_text(encoding="utf-8").splitlines():
+        if line.strip():
+            d = json.loads(line)
+            if d.get("phase") == "run":
+                out.append(d)
+    return out
+
+
+def _print_summary_table(summary: dict[str, Any]) -> None:
+    table = Table(title="可靠性指标汇总")
+    table.add_column("指标")
+    table.add_column("值", justify="right")
+    lat = summary.get("recovery_latency_overhead_ms") or {}
+    gap = summary.get("degradation_quality_gap") or {}
+    rows = [
+        ("注入命中率", summary.get("injection_hit_rate")),
+        ("CLEAN 基线成功率", summary.get("clean_success_rate")),
+        ("FAULTED 传播率", summary.get("faulted_propagation_rate")),
+        ("FAULTED 优雅降级率", summary.get("faulted_graceful_rate")),
+        ("MITIGATED 恢复率", summary.get("mitigated_recovery_rate")),
+        ("恢复延迟开销 mean/max ms", f"{lat.get('mean')}/{lat.get('max')} (n={lat.get('n')})"),
+        ("降级质量差 mean", f"{gap.get('mean')} (n={gap.get('n')})"),
+        ("断言通过", f"{(summary.get('assertions') or {}).get('passed')}/"
+                     f"{(summary.get('assertions') or {}).get('total')}"),
+    ]
+    for k, v in rows:
+        table.add_row(k, "–" if v is None else str(v))
+    console.print(table)
 
 
 # ---------------------------------------------------------------------------

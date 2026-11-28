@@ -5,8 +5,10 @@ description = "CLI tool for AgentLab experiment management"
 requires-python = ">=3.11"
 dependencies = [
     "agentlab-core",
-    "typer>=0.9,<0.10",
+    "agentlab-runner",
+    "typer>=0.12,<1.0",
     "rich>=13.7,<14.0",
+    "pyyaml>=6.0,<7.0",
 ]
 
 [project.scripts]
@@ -14,6 +16,7 @@ agentlab = "agentlab_cli.main:app"
 
 [tool.uv.sources]
 agentlab-core = { workspace = true }
+agentlab-runner = { workspace = true }
 
 [tool.poetry]
 packages = [{include = "agentlab_cli"}]
