@@ -302,6 +302,8 @@ _ALLOWED_ASSERTION_TYPES = {
     "fault_recovered",
     "state_equals",
     "state_contains",
+    "answer_contains",
+    "answer_not_contains",
 }
 
 
@@ -354,6 +356,30 @@ def _count_events(
             continue
         count += 1
     return count
+
+
+def _extract_answer(final_state: dict[str, Any]) -> str:
+    """Pull human-visible answer text out of a final_state dict.
+
+    Preference: last message content → dedicated answer keys.  Never raises.
+    """
+    if not isinstance(final_state, dict):
+        return ""
+    messages = final_state.get("messages")
+    if isinstance(messages, list) and messages:
+        last = messages[-1]
+        content = last.get("content") if isinstance(last, dict) else getattr(last, "content", None)
+        if isinstance(content, list):  # multimodal content blocks
+            content = " ".join(
+                p.get("text", "") if isinstance(p, dict) else str(p) for p in content
+            )
+        if content:
+            return str(content)
+    for key in ("summary", "answer", "output", "response"):
+        value = final_state.get(key)
+        if value:
+            return str(value)
+    return ""
 
 
 def _resolve_state_path(summary: dict[str, Any], path: str) -> tuple[bool, Any]:
@@ -487,6 +513,19 @@ def _evaluate_known_assertion(
             raise AssertionValidationError("state_contains 的 value 必须是字符串")
         return expected_value in str(actual_value), (
             f"{path} = {actual_value!r}，要求包含 {expected_value!r}"
+        )
+
+    if a_type in ("answer_contains", "answer_not_contains"):
+        value = _require_str(assertion, "value")
+        answer = _extract_answer(summary.get("final_state") or {})
+        if not answer:
+            return False, "无法从 final_state 提取回答文本"
+        if a_type == "answer_contains":
+            return value.lower() in answer.lower(), (
+                f"回答{'包含' if value.lower() in answer.lower() else '未包含'} {value!r}"
+            )
+        return value.lower() not in answer.lower(), (
+            f"回答{'未包含' if value.lower() not in answer.lower() else '包含了'} {value!r}"
         )
 
     # Unreachable — guarded by _ALLOWED_ASSERTION_TYPES above.
