@@ -1,0 +1,27 @@
+{
+  "$comment": "HTTP 模式冒烟矩阵：1 case × 3 run_kind × 1 trial = 3 runs。目标是一个已在运行的 HTTP agent（语言无关），LLM 调用经 AgentLab 反代注入。先启动 examples/http_demo/agent_server.py（LLM_BASE_URL 指向本矩阵的 proxy_port，LLM_API_KEY 提供真实 key），再 agentlab local run 本文件。顶层 env_file 提供 judge 所需 key。",
+  "env_file": "C:/Users/32466/Desktop/随食出发/.env",
+  "target": {
+    "mode": "http",
+    "base_url": "http://127.0.0.1:9100/chat",
+    "request": {"query": "{query}"},
+    "answer_path": "answer",
+    "llm_upstream": "https://dashscope.aliyuncs.com/compatible-mode/v1",
+    "proxy_port": 18901,
+    "timeout_seconds": 120
+  },
+  "trials": 1,
+  "cases": [
+    {"id": "h-cook", "group": "chat", "query": "番茄炒蛋的步骤？",
+     "assertions": [{"type": "answer_not_contains", "value": "error"}]}
+  ],
+  "fault_plans": {
+    "F1": {"version": 1, "faults": [
+      {"id": "f-429", "layer": "model", "type": "rate_limit", "times": 1}
+    ]}
+  },
+  "blocks": [
+    {"id": "H", "fault_plan": "F1", "case_groups": ["chat"]}
+  ],
+  "judge": {"model": "qwen-flash"}
+}

@@ -47,6 +47,18 @@ uv run agentlab local report examples/experiments/smoke_matrix.json
 
 `local run` 支持断点续跑：结果记录在 JSONL 中，中断后重跑只补未完成/失败的 run。
 
+### HTTP 模式（任意语言）
+
+目标不限于 Python——**任何暴露 HTTP 接口的 agent（Java / Go / JS / …）都能测**。功能评测走 HTTP 调用，故障注入在网络层做：AgentLab 启动一个 LLM 反向代理，把目标 agent 的 LLM base_url 指到代理即可，拦截 `*/chat/completions` 注入 429 / 500 / 畸形输出 / 连接重置 / 延迟，其余请求（含鉴权头）原样透传。
+
+```bash
+# 1. 把你的 agent 的 LLM base_url 指向代理端口（如 http://127.0.0.1:18901/v1）并启动它
+# 2. 矩阵配置 target.mode = "http"（示例：examples/experiments/smoke_matrix_http.json）
+uv run agentlab local run examples/experiments/smoke_matrix_http.json
+```
+
+HTTP 模式配置（参考 [`examples/experiments/smoke_matrix_http.json`](examples/experiments/smoke_matrix_http.json)）：`base_url`（agent 接口）、`request`（POST body 模板）、`answer_path`（响应中答案的点路径）、`llm_upstream`（LLM 服务商 base）。最小可运行 demo 见 [`examples/http_demo/`](examples/http_demo/)。
+
 ### 矩阵配置
 
 实验 = case 矩阵 × 三种 run_kind，参考 [`examples/experiments/smoke_matrix.json`](examples/experiments/smoke_matrix.json)（完整 42-run 配置见 [`suishichufa_matrix.json`](examples/experiments/suishichufa_matrix.json)）：
@@ -114,7 +126,7 @@ uv run celery -A agentlab_worker.tasks worker   # apps/worker
 
 ## 已知边界
 
-- 仅支持 **Python + LangGraph** Agent（MVP 边界）；Java/Go/JS Agent 需 HTTP 适配 + LLM 反代注入（规划中）。
+- Python LangGraph agent 走 spawn 模式；任意语言的 HTTP agent 走 HTTP 模式（模型层故障，工具层不可观测）。
 - spawn 模式下 Checkpoint Replay/Fork 与录制回放不可用（子进程无法回传 checkpoint_id）——这两个能力目前仅在 import 模式有效。
 - `node` 维度的故障定位在 spawn 模式不可观测；retrieval 层故障要求目标使用 `BaseRetriever`。
 
@@ -125,4 +137,4 @@ uv sync
 uv run python -m pytest packages/core/tests apps/worker/tests packages/cli/tests -q
 ```
 
-当前 122 个测试全部通过。Python ≥ 3.11。
+当前 134 个测试全部通过。Python ≥ 3.11。
