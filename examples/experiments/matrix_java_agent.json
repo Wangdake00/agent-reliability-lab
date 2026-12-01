@@ -1,0 +1,31 @@
+{
+  "$comment": "AgentLab HTTP 模式 · Java 开源 Agent 端到端实验。目标：langchain4j 官方 spring-boot-example（ sprayed 真实 LangChain4j AiService + Tool Calling），仅加一个薄适配层 POST /chat。LLM 走 AgentLab 反代（127.0.0.1:18901）→ DashScope qwen-flash。先启动 Java agent（见 java_target/README），再 agentlab local run 本文件。",
+  "env_file": "C:/Users/32466/Desktop/随食出发/.env",
+  "target": {
+    "mode": "http",
+    "base_url": "http://127.0.0.1:9100/chat",
+    "request": {"query": "{query}"},
+    "answer_path": "answer",
+    "llm_upstream": "https://dashscope.aliyuncs.com/compatible-mode/v1",
+    "proxy_port": 18901,
+    "timeout_seconds": 120
+  },
+  "trials": 1,
+  "cases": [
+    {"id": "j-cook", "group": "chat", "query": "用一句话说明番茄炒蛋怎么做",
+     "assertions": [{"type": "answer_not_contains", "value": "error"}]},
+    {"id": "j-capital", "group": "chat", "query": "法国的首都是哪里？只回答城市名",
+     "assertions": [{"type": "answer_contains", "value": "巴黎"}]},
+    {"id": "j-math", "group": "chat", "query": "1+1等于几？只回答数字",
+     "assertions": [{"type": "answer_contains", "value": "2"}]}
+  ],
+  "fault_plans": {
+    "F1": {"version": 1, "faults": [
+      {"id": "f-429", "layer": "model", "type": "rate_limit", "times": 1}
+    ]}
+  },
+  "blocks": [
+    {"id": "J", "fault_plan": "F1", "case_groups": ["chat"]}
+  ],
+  "judge": {"model": "qwen-flash"}
+}

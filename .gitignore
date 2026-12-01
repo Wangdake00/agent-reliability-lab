@@ -59,3 +59,9 @@ memory/
 
 # experiment artifacts (regenerable via run_matrix.py / agentlab local run)
 examples/experiments/results/
+
+# Java eval target: upstream clone, build output and its own git history are
+# not project source — only our thin adapter + eval profile + README are.
+examples/java_target/langchain4j-spring-boot/.git/
+examples/java_target/**/target/
+.upstream_git_backup/
