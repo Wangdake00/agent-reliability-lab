@@ -1,6 +1,8 @@
 # AgentLab
 
-**AI Agent 可靠性评测平台** —— 对 LangGraph Agent 做故障注入、恢复验证与回归评测，目标项目零代码改动。
+![License](https://img.shields.io/badge/license-MIT-green) ![Python](https://img.shields.io/badge/Python-3.11%2B-blue) ![Tests](https://img.shields.io/badge/tests-145%20passed-brightgreen)
+
+**AI Agent 可靠性评测平台** —— 对 Agent 做故障注入、恢复验证与回归评测，目标项目零代码改动。
 
 AgentLab 回答的问题不是"这个 Agent 答得好不好"，而是：**它挂的时候怎么挂？能恢复吗？降级后还可用吗？** 通过向目标 Agent 注入真实的故障（模型 429、工具连接失败、检索空结果……），量化其容错行为，并在真实 Agent 上捕获过静默可靠性缺陷。
 
@@ -31,7 +33,7 @@ AgentLab 回答的问题不是"这个 Agent 答得好不好"，而是：**它挂
 ### 单机模式（推荐，10 分钟上手）
 
 ```bash
-git clone <repo> && cd AgentLab
+git clone https://github.com/Wangdake00/agent-reliability-lab.git && cd agent-reliability-lab
 uv sync
 
 # 1. 扫描目标项目，自动生成接入配置（自动探测 graph factory / venv / .env）
@@ -57,7 +59,7 @@ uv run agentlab local report examples/experiments/smoke_matrix.json
 uv run agentlab local run examples/experiments/smoke_matrix_http.json
 ```
 
-HTTP 模式配置（参考 [`examples/experiments/smoke_matrix_http.json`](examples/experiments/smoke_matrix_http.json)）：`base_url`（agent 接口）、`request`（POST body 模板）、`answer_path`（响应中答案的点路径）、`llm_upstream`（LLM 服务商 base）。最小可运行 demo 见 [`examples/http_demo/`](examples/http_demo/)。
+HTTP 模式配置（参考 [`examples/experiments/smoke_matrix_http.json`](examples/experiments/smoke_matrix_http.json)）：`base_url`（agent 接口）、`request`（POST body 模板）、`answer_path`（响应中答案的点路径）、`llm_upstream`（LLM 服务商 base）。最小可运行 demo 见 [`examples/http_demo/`](examples/http_demo/)，真实开源 Java Agent 实测见 [`examples/java_target/`](examples/java_target/)。
 
 ### 矩阵配置
 
@@ -88,7 +90,7 @@ HTTP 模式配置（参考 [`examples/experiments/smoke_matrix_http.json`](examp
 | CLEAN 基线成功率 | 无故障下的通过率 |
 | FAULTED 传播率 | 异常冲出图外的比例（越低说明降级越优雅） |
 | 优雅降级率 | 注入后答案仍可用的比例（LLM Judge ≥ 3 分） |
-| MITIGATED 恢复率 | 注入 + 重试后恢复正常工作的比例 |
+| MITIGATED 恢复率 | 注入 + 重试后恢复正常工作的比例（**硬故障口径**：软故障如空检索不抛异常、无重试语义，不计入分母，分层明细见 summary 的 `recovery_breakdown`） |
 | 恢复延迟开销 | 注入/恢复引入的额外耗时 |
 | 降级质量分差 | CLEAN vs FAULTED 的 LLM Judge 分数差 |
 
@@ -96,7 +98,19 @@ HTTP 模式配置（参考 [`examples/experiments/smoke_matrix_http.json`](examp
 
 ## 真实验证
 
-平台已在真实 Agent（微信小程序「随食出发」的烹饪 Agent，LangGraph + DashScope qwen3.8-flash）上完成 42-run 故障注入实验（3 类故障 × 8 cases × CLEAN/FAULTED/MITIGATED），关键结果：注入命中率 92.9%、CLEAN 基线 100%、FAULTED 传播率 0%、优雅降级 78.6%、MITIGATED 恢复 71.4%，并**捕获到两个目标 Agent 的真实可靠性缺陷**（长尾菜名空检索时优雅降级失效、购物清单链路偶发失败）。设计与数据见 [`docs/experiment_matrix_suishichufa.md`](docs/experiment_matrix_suishichufa.md)。
+已对两个异构 Agent 目标完成端到端故障注入实验（累计 69 组真 LLM runs），覆盖 venv-spawn 与 HTTP 双通道：
+
+**目标 1：随食出发烹饪 Agent**（LangGraph + DashScope qwen3.8-flash，venv-spawn 模式）
+
+- **42-run 全量实验**（3 类故障 × 8 cases × CLEAN/FAULTED/MITIGATED）：注入命中率 92.9%、CLEAN 基线 100%、FAULTED 传播率 0%、优雅降级 78.6%，**捕获 2 个开发者未知的真实可靠性缺陷**（长尾查询空检索时优雅降级失效、购物清单链路偶发失败）
+- **修复后 18-run 回归**：优雅降级 67%→100%、失败答复 5→0、LLM Judge 质量分 3.82→4.91、硬故障恢复率 100%——「实验 → 修复 → 回归」完整闭环
+- 设计与数据见 [`docs/experiment_matrix_suishichufa.md`](docs/experiment_matrix_suishichufa.md)
+
+**目标 2：LangChain4j 官方 spring-boot-example**（Java 21 + Spring Boot，HTTP 模式）
+
+- **9-run 端到端实验**：注入命中率 100%、恢复率 100%、恢复延迟开销 mean 504ms，语言无关评测链路打通
+- 有价值的发现：LangChain4j 的 OpenAI 客户端内置 429 自动重试，故障在模型客户端层即被吸收——与目标 1 的业务层重试是两种不同的恢复路径，说明 HTTP 模式的注入结果需按被测框架分层解读
+- 见 [`examples/java_target/README.md`](examples/java_target/README.md)
 
 ## 架构
 
@@ -137,4 +151,8 @@ uv sync
 uv run python -m pytest packages/core/tests apps/worker/tests packages/cli/tests -q
 ```
 
-当前 134 个测试全部通过。Python ≥ 3.11。
+当前 145 个测试全部通过。Python ≥ 3.11。
+
+## License
+
+[MIT](LICENSE)
