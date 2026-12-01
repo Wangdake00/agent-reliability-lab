@@ -95,12 +95,26 @@ def _metric_cards(summary: dict[str, Any]) -> str:
     lat = summary.get("recovery_latency_overhead_ms") or {}
     gap = summary.get("degradation_quality_gap") or {}
     asr = summary.get("assertions") or {}
+    breakdown = summary.get("recovery_breakdown") or {}
+    soft = breakdown.get("soft") or {}
+    hard = breakdown.get("hard") or {}
+    # 恢复率主卡片用硬故障口径（与"仅注入硬故障"的矩阵可比）；软故障单列于 note。
+    rec_rate = summary.get("mitigated_recovery_rate_hard")
+    rec_note = "抛异常故障注入后重试恢复的比例（软故障不计入分母）"
+    if soft.get("total"):
+        rec_note += f"；软故障 {soft['total']} 条单列，无重试语义"
+    if rec_rate is None:
+        rec_card = f"<div class='card'><div class='k'>MITIGATED 恢复率</div><div class='v'>–</div><div class='n'>{rec_note}</div></div>"
+    else:
+        cls = "good" if rec_rate >= 0.9 else ("warn" if rec_rate >= 0.7 else "bad")
+        rec_card = (f"<div class='card'><div class='k'>MITIGATED 恢复率（硬故障）</div>"
+                    f"<div class='v {cls}'>{rec_rate * 100:.1f}%</div><div class='n'>{rec_note}</div></div>")
     cards = [
         pct_card("injection_hit_rate", "注入命中率", "平台正确性，期望 100%"),
         pct_card("clean_success_rate", "CLEAN 基线成功率", "不注入故障时的成功率"),
         pct_card("faulted_propagation_rate", "FAULTED 传播率", "异常冲出图外的比例，越低越好", "low"),
         pct_card("faulted_graceful_rate", "FAULTED 优雅降级率", "故障后答案仍可用（judge≥3）"),
-        pct_card("mitigated_recovery_rate", "MITIGATED 恢复率", "注入后自动重试恢复的比例"),
+        rec_card,
         (f"<div class='card'><div class='k'>恢复延迟开销</div>"
          f"<div class='v'>{lat.get('mean', '–')}<span style='font-size:13px'>ms</span></div>"
          f"<div class='n'>max {lat.get('max', '–')}ms · n={lat.get('n', 0)}（单 trial 下受 LLM 方差影响）</div></div>"),
@@ -108,8 +122,8 @@ def _metric_cards(summary: dict[str, Any]) -> str:
          f"<div class='v'>{gap.get('mean', '–')}</div>"
          f"<div class='n'>CLEAN − FAULTED 的 judge 分差 · n={gap.get('n', 0)}（越接近 0 越好）</div></div>"),
         (f"<div class='card'><div class='k'>断言通过</div>"
-         f"<div class='v'>{asr.get('passed', 0)}/{asr.get('total', 0)}</div>"
-         f"<div class='n'>确定性断言规则</div></div>"),
+         f"<div class='v'>{(str(asr.get('passed', 0)) + '/' + str(asr.get('total', 0))) if asr.get('total') else '未配置'}</div>"
+         f"<div class='n'>确定性断言规则{'（矩阵未配 assertions）' if not asr.get('total') else ''}</div></div>"),
     ]
     return "<div class='cards'>" + "".join(cards) + "</div>"
 

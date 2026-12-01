@@ -463,19 +463,32 @@ def local_run(
 
 
 @std_app.command("report")
-def local_report(config: str = typer.Argument(..., help="实验矩阵配置文件路径")) -> None:
+def local_report(
+    config: str = typer.Argument(..., help="实验矩阵配置文件路径"),
+    results_dir: str = typer.Option("", "--results-dir", "-o", help="结果目录（默认: 配置文件同级 results/）"),
+    recalc_assertions: bool = typer.Option(False, "--recalc-assertions", help="按当前配置重算确定性断言（不重跑 LLM）"),
+) -> None:
     """Rebuild the HTML report from existing results (no runs executed)."""
-    from agentlab_cli.standalone import aggregate, load_config, load_records_consolidated
+    from agentlab_cli.standalone import (
+        aggregate, load_config, load_records_consolidated, recalc_assertions as _recalc,
+    )
     from agentlab_cli.report_html import write_report
 
     matrix = load_config(config)
     cfg_path = Path(config).resolve()
-    rd = cfg_path.parent / "results" / cfg_path.stem
+    rd = Path(results_dir) if results_dir else cfg_path.parent / "results" / cfg_path.stem
     jsonl = rd / "matrix_runs.jsonl"
     if not jsonl.exists():
         console.print("[red]✗ 没有找到结果文件，先执行 local run[/red]")
         raise typer.Exit(1)
     consolidated = load_records_consolidated(jsonl)
+    if recalc_assertions:
+        changed = _recalc(matrix, consolidated)
+        console.print(f"[cyan]↻ 断言已按当前配置重算（{changed} 条记录变更）[/cyan]")
+        # Persist refreshed assertions back to JSONL so subsequent reports agree.
+        with jsonl.open("w", encoding="utf-8") as f:
+            for rec in consolidated:
+                f.write(json.dumps({"phase": "run", **rec.to_dict()}, ensure_ascii=False) + "\n")
     records = [r.to_dict() for r in consolidated]
     summary = aggregate(matrix, consolidated)
     (rd / "summary.json").write_text(json.dumps(summary, ensure_ascii=False, indent=2), encoding="utf-8")
@@ -528,11 +541,11 @@ def _print_summary_table(summary: dict[str, Any]) -> None:
         ("CLEAN 基线成功率", summary.get("clean_success_rate")),
         ("FAULTED 传播率", summary.get("faulted_propagation_rate")),
         ("FAULTED 优雅降级率", summary.get("faulted_graceful_rate")),
-        ("MITIGATED 恢复率", summary.get("mitigated_recovery_rate")),
+        ("MITIGATED 恢复率(硬故障)", summary.get("mitigated_recovery_rate_hard", summary.get("mitigated_recovery_rate"))),
         ("恢复延迟开销 mean/max ms", f"{lat.get('mean')}/{lat.get('max')} (n={lat.get('n')})"),
         ("降级质量差 mean", f"{gap.get('mean')} (n={gap.get('n')})"),
-        ("断言通过", f"{(summary.get('assertions') or {}).get('passed')}/"
-                     f"{(summary.get('assertions') or {}).get('total')}"),
+        ("断言通过", (f"{(summary.get('assertions') or {}).get('passed')}/{(summary.get('assertions') or {}).get('total')}"
+                     if (summary.get("assertions") or {}).get("total") else "未配置")),
     ]
     for k, v in rows:
         table.add_row(k, "–" if v is None else str(v))

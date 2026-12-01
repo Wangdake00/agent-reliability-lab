@@ -14,37 +14,58 @@
       "id": "rag_exact",
       "group": "rag",
       "query": "宫保鸡丁怎么做？",
-      "source": "rag_cases.jsonl exact_name"
+      "source": "rag_cases.jsonl exact_name",
+      "assertions": [
+        {"type": "answer_not_contains", "value": "处理失败"},
+        {"type": "answer_contains", "value": "鸡丁"}
+      ]
     },
     {
       "id": "rag_constr",
       "group": "rag",
       "query": "想吃高蛋白低脂的鸡肉类菜",
-      "source": "rag_cases.jsonl constraint"
+      "source": "rag_cases.jsonl constraint",
+      "assertions": [
+        {"type": "answer_not_contains", "value": "处理失败"},
+        {"type": "answer_contains", "value": "鸡"}
+      ]
     },
     {
       "id": "rag_negative",
       "group": "rag",
       "query": "佛跳墙怎么做？",
-      "source": "rag_cases.jsonl negative（长尾，库内大概率无结果）"
+      "source": "rag_cases.jsonl negative（长尾，库内大概率无结果）",
+      "assertions": [
+        {"type": "answer_not_contains", "value": "处理失败"}
+      ]
     },
     {
       "id": "nut_g01",
       "group": "nutrition",
       "query": "一份宫保鸡丁大概多少热量？帮我算一下卡路里",
-      "source": "nutrition_cases.jsonl g01"
+      "source": "nutrition_cases.jsonl g01",
+      "assertions": [
+        {"type": "answer_not_contains", "value": "处理失败"}
+      ]
     },
     {
       "id": "nut_g02",
       "group": "nutrition",
       "query": "番茄炒蛋的热量高吗？分析下营养成分",
-      "source": "nutrition_cases.jsonl g02"
+      "source": "nutrition_cases.jsonl g02",
+      "assertions": [
+        {"type": "answer_not_contains", "value": "处理失败"}
+      ]
     },
     {
       "id": "list_shopping",
       "group": "shopping",
       "query": "帮我列一个做水煮鱼的购物清单",
-      "source": "功能链路"
+      "source": "功能链路",
+      "assertions": [
+        {"type": "answer_not_contains", "value": "处理失败"},
+        {"type": "answer_contains", "value": "鱼"}
+      ]
     },
     {
       "id": "ctrl_chat",

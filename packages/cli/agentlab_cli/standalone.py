@@ -331,6 +331,29 @@ def load_records_consolidated(jsonl: Path) -> list[RunRecord]:
     return _consolidate_jsonl(jsonl)
 
 
+def recalc_assertions(matrix: dict[str, Any], records: list[RunRecord]) -> int:
+    """Re-evaluate deterministic assertions for already-executed runs.
+
+    Useful when a matrix gained new assertions after the runs were recorded:
+    the answer / fault events are already in the JSONL, so no LLM re-run is needed.
+    Returns the number of records whose assertions were refreshed.
+    """
+    cases = {c["id"]: c for c in matrix.get("cases", [])}
+    jobs_by_case = {}
+    for c in matrix.get("cases", []):
+        jobs_by_case[c["id"]] = {"case": c}
+    changed = 0
+    for rec in records:
+        case = cases.get(rec.case_id)
+        if not case or not case.get("assertions"):
+            continue
+        before = rec.assertions
+        rec.assertions = evaluate_assertions(matrix, jobs_by_case[rec.case_id], rec)
+        if rec.assertions != before:
+            changed += 1
+    return changed
+
+
 def records_from_dicts(dicts: list[dict[str, Any]]) -> list[RunRecord]:
     """Rebuild RunRecord objects from JSONL-loaded dicts (unknown keys dropped)."""
     valid = set(RunRecord.__dataclass_fields__) | {"phase"}
@@ -436,9 +459,30 @@ def aggregate(matrix: dict[str, Any], records: list[RunRecord]) -> dict[str, Any
     hit = sum(1 for r in non_clean if any(e["event_type"] == "fault_hit" for e in r.fault_events))
     graceful = sum(1 for r in faulted
                    if r.success and (r.judge_score is None or r.judge_score >= 3))
-    recovered = sum(1 for r in mitigated
-                    if (r.fault_summary or {}).get("recovered") is True
-                    or (r.success and any(e["event_type"] == "recovery_retry" for e in r.fault_events)))
+    def _is_recovered(r: RunRecord) -> bool:
+        return ((r.fault_summary or {}).get("recovered") is True
+                or (r.success and any(e["event_type"] == "recovery_retry" for e in r.fault_events)))
+
+    # ── 软/硬故障分层 ──────────────────────────────────────────────────────────
+    # 软故障（empty_result / bad_output 等返回值类）不抛异常，没有"重试恢复"语义；
+    # 把它们计入恢复率分母会稀释指标（如 3/6=50%），与仅注入硬故障的矩阵不可比。
+    # 判定依据：run 所属 fault_plan 在 matrix 里的所有 fault type 是否都是软故障。
+    SOFT_FAULT_TYPES = {"empty_result", "empty", "bad_output", "bad_fields"}
+    soft_types = set()
+    for _fp in (matrix.get("fault_plans") or {}).values():
+        for _f in _fp.get("faults", []):
+            soft_types.add(_f.get("type"))
+
+    def _is_soft_run(r: RunRecord) -> bool:
+        # 该 run 的 fault_plan 仅含软故障类型（且非 CLEAN）→ 软故障 run
+        plan = (matrix.get("fault_plans") or {}).get(r.fault_plan) or {}
+        types = {f.get("type") for f in plan.get("faults", [])}
+        return bool(types) and types.issubset(SOFT_FAULT_TYPES)
+
+    mitigated_hard = [r for r in mitigated if not _is_soft_run(r)]
+    mitigated_soft = [r for r in mitigated if _is_soft_run(r)]
+    recovered = sum(1 for r in mitigated if _is_recovered(r))          # 原口径（向后兼容）
+    recovered_hard = sum(1 for r in mitigated_hard if _is_recovered(r)) # 硬故障口径（可比）
 
     latencies = []
     for r in mitigated:
@@ -464,7 +508,16 @@ def aggregate(matrix: dict[str, Any], records: list[RunRecord]) -> dict[str, Any
         "clean_success_rate": pct(sum(1 for r in cleans if r.success), len(cleans)),
         "faulted_propagation_rate": pct(sum(1 for r in faulted if not r.success), len(faulted)),
         "faulted_graceful_rate": pct(graceful, len(faulted)),
+        # 原口径：所有 MITIGATED run 进分母（含不抛异常的软故障）——保留兼容
         "mitigated_recovery_rate": pct(recovered, len(mitigated)),
+        # 可比口径：仅抛异常的硬故障进分母，与"仅注入硬故障"的矩阵（如 Java）可比
+        "mitigated_recovery_rate_hard": pct(recovered_hard, len(mitigated_hard)),
+        "recovery_breakdown": {
+            "hard": {"total": len(mitigated_hard), "recovered": recovered_hard,
+                     "note": "抛异常类故障（429/连接失败/超时），有重试恢复语义"},
+            "soft": {"total": len(mitigated_soft),
+                     "note": "返回值类故障（空检索/畸形输出），不抛异常、无重试语义，不计入恢复率"},
+        },
         "recovery_latency_overhead_ms": {
             "mean": round(sum(latencies) / len(latencies)) if latencies else None,
             "max": max(latencies) if latencies else None,
